@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
@@ -31,6 +32,9 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 class ArthasBootIntegrationIT {
 
@@ -396,6 +400,262 @@ class ArthasBootIntegrationIT {
         }
     }
 
+    @Test
+    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 -b 覆盖返回值、-v 输出增强字节码、--clear 与 --clear-all 可还原")
+    void artifactRegressionShouldMockBeforeReturnAndRestoreIt() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-mock-before-regression-");
+        Path tempDir = artifact.tempDir;
+        Process springBootProcess = null;
+        try {
+            int appPort = findFreePort();
+            Path springBootLog = tempDir.resolve("mock-before-app.log");
+            springBootProcess = launchSpringBootProxyTargetApp(artifact.moduleDir, springBootLog, appPort);
+            String targetPid = processId(springBootProcess);
+
+            URL valueUrl = new URL("http://127.0.0.1:" + appPort + "/mock/cglib/value");
+            waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/sample"), "sample", Duration.ofSeconds(40));
+            Assertions.assertTrue(waitForHttpText(valueUrl, "origin", Duration.ofSeconds(20)).contains("origin"),
+                    "mock 前返回值不符合预期");
+            ensureProcessAlive(springBootProcess, springBootLog);
+
+            int telnetPort = findFreePort();
+            ProcessResult strictResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "options strict false",
+                    tempDir.resolve("mock-before-options.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, strictResult.exitCode,
+                    () -> "关闭 strict 模式失败，输出:\n" + strictResult.output);
+
+            String targetClass = ArthasSpringBootProxyTargetApp.CglibProxyTarget.class.getName();
+            String beforeCommand = "mock " + targetClass
+                    + " value -v -b '#this.returnObj=new java.lang.String(\"mock-before\")';mock --list";
+            ProcessResult beforeResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, beforeCommand,
+                    tempDir.resolve("mock-before-attach.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, beforeResult.exitCode,
+                    () -> "执行 mock -b/-v 失败，输出:\n" + beforeResult.output);
+            Assertions.assertFalse(beforeResult.output.contains("command not found"),
+                    () -> "mock 命令未生效，输出:\n" + beforeResult.output);
+            Assertions.assertTrue(beforeResult.output.contains("Enhanced class "),
+                    () -> "-v 未输出增强后的字节码反编译结果:\n" + beforeResult.output);
+            Assertions.assertTrue(beforeResult.output.contains("Active mocks:")
+                            && beforeResult.output.contains(targetClass + "#value"),
+                    () -> "mock --list 未包含 -b 规则:\n" + beforeResult.output);
+
+            String mockedValue = waitForHttpText(valueUrl, "mock-before", Duration.ofSeconds(20));
+            Assertions.assertTrue(mockedValue.contains("mock-before"),
+                    () -> "-b 返回值覆盖未对真实调用生效:\n" + mockedValue);
+
+            ProcessResult clearResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid,
+                    "mock " + targetClass + " value --clear;mock --list",
+                    tempDir.resolve("mock-before-clear.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, clearResult.exitCode,
+                    () -> "mock --clear 执行失败，输出:\n" + clearResult.output);
+            Assertions.assertTrue(clearResult.output.contains("No active mocks."),
+                    () -> "--clear 之后规则列表未清空:\n" + clearResult.output);
+            String restoredValue = waitForHttpText(valueUrl, "origin", Duration.ofSeconds(20));
+            Assertions.assertTrue(restoredValue.contains("origin"),
+                    () -> "--clear 之后方法行为未还原:\n" + restoredValue);
+
+            ProcessResult clearAllResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid,
+                    "mock " + targetClass + " value -b '#this.returnObj=new java.lang.String(\"mock-again\")';"
+                            + "mock --clear-all;mock --list",
+                    tempDir.resolve("mock-before-clear-all.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, clearAllResult.exitCode,
+                    () -> "mock --clear-all 执行失败，输出:\n" + clearAllResult.output);
+            Assertions.assertTrue(clearAllResult.output.contains("No active mocks."),
+                    () -> "--clear-all 之后规则列表未清空:\n" + clearAllResult.output);
+            String afterClearAll = waitForHttpText(valueUrl, "origin", Duration.ofSeconds(20));
+            Assertions.assertTrue(afterClearAll.contains("origin"),
+                    () -> "--clear-all 之后方法行为未还原:\n" + afterClearAll);
+
+            ProcessResult stopResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "stop", tempDir.resolve("mock-before-stop.log"),
+                    Duration.ofSeconds(60));
+            Assertions.assertEquals(0, stopResult.exitCode,
+                    () -> "stop 命令执行失败，输出:\n" + stopResult.output);
+        } finally {
+            destroyProcess(springBootProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
+    @Test
+    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 --regex 可按正则批量匹配类与方法")
+    void artifactRegressionShouldMockWithRegexMatch() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-mock-regex-regression-");
+        Path tempDir = artifact.tempDir;
+        Process mathGameProcess = null;
+        try {
+            Path mathGameLog = tempDir.resolve("math-game-regex.log");
+            mathGameProcess = launchMathGame(tempDir, mathGameLog);
+            String targetPid = processId(mathGameProcess);
+
+            waitForLogGrowth(mathGameLog, 1, Duration.ofSeconds(20));
+
+            int telnetPort = findFreePort();
+            ProcessResult strictResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "options strict false",
+                    tempDir.resolve("mock-regex-options.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, strictResult.exitCode,
+                    () -> "关闭 strict 模式失败，输出:\n" + strictResult.output);
+
+            String mockCommand = "mock demo.MathGame prime.* --regex"
+                    + " -b '#this.returnObj=@java.util.Arrays@asList(99991,99989)';mock --list";
+            ProcessResult attachResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, mockCommand,
+                    tempDir.resolve("mock-regex-attach.log"), Duration.ofSeconds(90));
+
+            Assertions.assertEquals(0, attachResult.exitCode,
+                    () -> "执行 mock --regex 失败，输出:\n" + attachResult.output);
+            Assertions.assertFalse(attachResult.output.contains("command not found"),
+                    () -> "mock 命令未生效，输出:\n" + attachResult.output);
+            Assertions.assertTrue(attachResult.output.contains("Active mocks:")
+                            && attachResult.output.contains("demo.MathGame#primeFactors"),
+                    () -> "--regex 未按正则匹配到目标方法:\n" + attachResult.output);
+
+            ProcessResult clearAllResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "mock --clear-all;mock --list",
+                    tempDir.resolve("mock-regex-clear-all.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, clearAllResult.exitCode,
+                    () -> "mock --clear-all 执行失败，输出:\n" + clearAllResult.output);
+            Assertions.assertTrue(clearAllResult.output.contains("No active mocks."),
+                    () -> "--regex 安装的规则未被 --clear-all 清理:\n" + clearAllResult.output);
+
+            ProcessResult stopResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "stop", tempDir.resolve("mock-regex-stop.log"),
+                    Duration.ofSeconds(60));
+            Assertions.assertEquals(0, stopResult.exitCode,
+                    () -> "stop 命令执行失败，输出:\n" + stopResult.output);
+        } finally {
+            destroyProcess(mathGameProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
+    @Test
+    @DisplayName("使用 original 插件增强官方 arthas-core 后验证可改写入参继续执行并可用 @type 构造多态返回值")
+    void artifactRegressionShouldRewriteArgumentAndBuildPolymorphicJson() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-mock-params-regression-");
+        Path tempDir = artifact.tempDir;
+        Process springBootProcess = null;
+        try {
+            int appPort = findFreePort();
+            Path springBootLog = tempDir.resolve("mock-params-app.log");
+            springBootProcess = launchSpringBootProxyTargetApp(artifact.moduleDir, springBootLog, appPort);
+            String targetPid = processId(springBootProcess);
+
+            waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/sample"), "sample", Duration.ofSeconds(40));
+            URL echoUrl = new URL("http://127.0.0.1:" + appPort + "/mock/param/echo?name=origin");
+            URL animalUrl = new URL("http://127.0.0.1:" + appPort + "/mock/animal");
+            Assertions.assertTrue(waitForHttpText(echoUrl, "hello:origin", Duration.ofSeconds(20)).contains("hello:origin"),
+                    "mock 前入参回显不符合预期");
+            Assertions.assertTrue(waitForHttpText(animalUrl, "origin", Duration.ofSeconds(20)).contains("origin"),
+                    "mock 前多态返回值不符合预期");
+            ensureProcessAlive(springBootProcess, springBootLog);
+
+            int telnetPort = findFreePort();
+            ProcessResult strictResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "options strict false",
+                    tempDir.resolve("mock-params-options.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, strictResult.exitCode,
+                    () -> "关闭 strict 模式失败，输出:\n" + strictResult.output);
+
+            String paramCommand = "mock " + ArthasSpringBootProxyTargetApp.ParamTarget.class.getName()
+                    + " greet -b '#this.params[0]=new java.lang.String(\"patched\"),#this.skip=false';mock --list";
+            ProcessResult paramResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, paramCommand,
+                    tempDir.resolve("mock-params-attach.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, paramResult.exitCode,
+                    () -> "执行入参改写 mock 失败，输出:\n" + paramResult.output);
+            Assertions.assertTrue(paramResult.output.contains("Active mocks:")
+                            && paramResult.output.contains(ArthasSpringBootProxyTargetApp.ParamTarget.class.getName() + "#greet"),
+                    () -> "入参改写规则未进入列表:\n" + paramResult.output);
+
+            String rewritten = waitForHttpText(echoUrl, "hello:patched", Duration.ofSeconds(20));
+            Assertions.assertTrue(rewritten.contains("hello:patched"),
+                    () -> "改写入参后方法未继续执行真实逻辑:\n" + rewritten);
+
+            String dogClass = ArthasSpringBootProxyTargetApp.Dog.class.getName();
+            String animalCommand = "mock " + ArthasSpringBootProxyTargetApp.AnimalService.class.getName()
+                    + " loadAnimal -j '{\"@type\":\"" + dogClass + "\",\"name\":\"lucky\",\"breed\":\"corgi\"}'"
+                    + " -a '#this.returnObj=#json';mock --list";
+            ProcessResult animalResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, animalCommand,
+                    tempDir.resolve("mock-animal-attach.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, animalResult.exitCode,
+                    () -> "执行 @type 多态 mock 失败，输出:\n" + animalResult.output);
+            Assertions.assertFalse(animalResult.output.contains("command not found"),
+                    () -> "mock 命令未生效，输出:\n" + animalResult.output);
+
+            String polymorphic = waitForHttpText(animalUrl, "corgi", Duration.ofSeconds(20));
+            Assertions.assertTrue(polymorphic.contains("lucky") && polymorphic.contains("corgi"),
+                    () -> "@type 多态返回值未生效（应以 Dog 子类序列化）:\n" + polymorphic);
+
+            ProcessResult stopResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "stop", tempDir.resolve("mock-params-stop.log"),
+                    Duration.ofSeconds(60));
+            Assertions.assertEquals(0, stopResult.exitCode,
+                    () -> "stop 命令执行失败，输出:\n" + stopResult.output);
+        } finally {
+            destroyProcess(springBootProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
+    @Test
+    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 springboot --encrypt 默认路由可按 AES 加解密转发")
+    void artifactRegressionShouldProxyWithEncryptionOnDefaultRoute() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-springboot-encrypt-regression-");
+        Path tempDir = artifact.tempDir;
+        Process springBootProcess = null;
+        HttpServer backendServer = null;
+        try {
+            int backendPort = findFreePort();
+            backendServer = startEchoServer(backendPort);
+
+            int appPort = findFreePort();
+            Path springBootLog = tempDir.resolve("spring-boot-encrypt-app.log");
+            springBootProcess = launchSpringBootProxyTargetApp(artifact.moduleDir, springBootLog, appPort);
+            String targetPid = processId(springBootProcess);
+
+            waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/sample"), "sample", Duration.ofSeconds(40));
+            ensureProcessAlive(springBootProcess, springBootLog);
+
+            int telnetPort = findFreePort();
+            String springbootCommand = "springboot --proxy-http --target-port " + backendPort
+                    + " --encrypt --encrypt-key arthas --encrypt-iv 0123456789abcdef";
+            ProcessResult attachResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, springbootCommand,
+                    tempDir.resolve("springboot-encrypt-attach.log"), Duration.ofSeconds(90));
+
+            Assertions.assertEquals(0, attachResult.exitCode,
+                    () -> "arthas-boot 附着/执行 springboot 加密代理失败，输出:\n" + attachResult.output);
+            Assertions.assertTrue(attachResult.output.contains(
+                            "Route injected successfully: /arthas/** -> 127.0.0.1:" + backendPort),
+                    () -> "默认路由未注入成功:\n" + attachResult.output);
+
+            String decrypted = waitForEncryptedProxyText(
+                    new URL("http://127.0.0.1:" + appPort + "/arthas/api/test?foo=bar"),
+                    "arthas", "0123456789abcdef", "GET /api/test?foo=bar", Duration.ofSeconds(20));
+            Assertions.assertTrue(decrypted.contains("GET /api/test?foo=bar"),
+                    () -> "加密代理响应解密后与后端回显不一致:\n" + decrypted);
+
+            ProcessResult stopResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "stop", tempDir.resolve("springboot-encrypt-stop.log"),
+                    Duration.ofSeconds(60));
+            Assertions.assertEquals(0, stopResult.exitCode,
+                    () -> "stop 命令执行失败，输出:\n" + stopResult.output);
+        } finally {
+            if (backendServer != null) {
+                backendServer.stop(0);
+            }
+            destroyProcess(springBootProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
     private static PreparedArtifact prepareEnhancedArtifact(String tempDirPrefix) throws Exception {
         Path moduleDir = moduleDir();
         Path targetDir = moduleDir.resolve("target");
@@ -740,6 +1000,62 @@ class ArthasBootIntegrationIT {
             Thread.sleep(300);
         }
         return lastResponse;
+    }
+
+    /**
+     * 等待加密代理返回带加密标记的响应，并按 AES/CBC/PKCS5Padding 解密后断言内容。
+     */
+    private static String waitForEncryptedProxyText(URL url,
+            String key,
+            String iv,
+            String expectedText,
+            Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        String lastResponse = "";
+        while (System.nanoTime() < deadline) {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setConnectTimeout(2000);
+                connection.setReadTimeout(2000);
+                connection.setRequestMethod("GET");
+                int status = connection.getResponseCode();
+                String encryption = connection.getHeaderField("X-Arthas-Proxy-Encrypted");
+                InputStream bodyStream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+                String rawBody = bodyStream == null ? "" : new String(readAllBytes(bodyStream), StandardCharsets.UTF_8);
+                if (status == 200 && "AES/CBC/PKCS5Padding".equalsIgnoreCase(encryption) && !rawBody.trim().isEmpty()) {
+                    lastResponse = decryptAes(rawBody, key, iv);
+                    if (lastResponse.contains(expectedText)) {
+                        return lastResponse;
+                    }
+                } else {
+                    lastResponse = rawBody;
+                }
+            } catch (Exception e) {
+                lastResponse = e.getMessage() == null ? e.toString() : e.getMessage();
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                }
+            }
+            Thread.sleep(500);
+        }
+        return lastResponse;
+    }
+
+    private static String decryptAes(String cipherText, String key, String iv) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(normalizeKey(key), "AES"),
+                new IvParameterSpec(normalizeKey(iv)));
+        byte[] plain = cipher.doFinal(Base64.getDecoder().decode(cipherText.trim()));
+        return new String(plain, StandardCharsets.UTF_8);
+    }
+
+    private static byte[] normalizeKey(String value) {
+        byte[] raw = value.getBytes(StandardCharsets.UTF_8);
+        byte[] normalized = new byte[16];
+        System.arraycopy(raw, 0, normalized, 0, Math.min(raw.length, 16));
+        return normalized;
     }
 
     private static int findFreePort() throws IOException {

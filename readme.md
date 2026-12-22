@@ -215,6 +215,32 @@ mvn -pl arthas-plugin verify
 测试覆盖：strict 拦截、`mock --list`、`mock -e` 抛异常、Spring CGLIB mock、Controller 泛型返回 mock、
 `springboot --proxy-http` 注入 / 重复注入替换、AES 加解密转发、jar 合并与版本校验、ObjectView Jacoco 过滤。
 
+### 哪些用例是真机回归过的
+
+`verify` 里的集成测试不是打桩：它会真的下载官方 `arthas-bin.zip`、真实合并 `arthas-core.jar`、
+真实 attach 到 JVM、真实发 HTTP 请求来验收结果。
+
+| 场景 | 单测 | 真实 attach 回归 |
+| --- | --- | --- |
+| `-b` 覆盖返回值（方法体不执行） | ✓ | ✓ 响应变 `mock-before` |
+| `-a` 覆盖返回值 | ✓ | ✓ Spring CGLIB 代理方法 |
+| `-e` 抛异常 | ✓ | ✓ HTTP 500 + 异常类名与 message |
+| `-a '#this.throwExp=...'` | ✓ | - |
+| `-j` + `#json`（含嵌套泛型） | ✓ | ✓ Controller `List<T>` / `GenericListResult<T>` |
+| `@type` 多态返回 | ✓ | ✓ 声明 `Animal`，返回 `Dog` |
+| 改入参 + `#this.skip=false` | ✓ | ✓ 回显变成 `hello:patched` |
+| `--list` / `--clear` / `--clear-all` | ✓ | ✓ 清理后行为还原 |
+| `--regex` | ✓ | ✓ 正则批量命中 |
+| `-v` 打印增强字节码 | ✓ | ✓ 反编译内容出现在命令输出里 |
+| strict 未关闭时拒绝安装 | ✓ | ✓ 提示 `options strict false` |
+| `springboot --proxy-http`（默认 / 自定义路由） | ✓ | ✓ 真实转发到后端 |
+| 同一路由重复注入 | ✓ | ✓ 不报 `Ambiguous mapping`，转发仍可用 |
+| `--encrypt` AES 转发 | ✓ | ✓ 客户端解密响应 |
+| jar 合并 / 版本校验 | ✓ | ✓ 真实 `arthas-bin.zip` |
+
+当前规模：`mvn -pl arthas-plugin verify` 共 **48 个单测 + 11 个集成测试**，全部通过。
+
+
 ## 常见问题
 
 **`mock` 和官方 `watch` / `tt` 冲突吗？**
@@ -321,6 +347,12 @@ mvn -pl arthas-plugin verify    # artifact-level integration tests (real arthas-
 
 Coverage: strict-mode rejection, `mock --list`, `mock -e`, Spring CGLIB mocking, generic controller returns,
 `springboot --proxy-http` injection & re-injection, AES proxy, jar merge / version checks, ObjectView Jacoco filter.
+
+The integration tests are not stubs: they download the real `arthas-bin.zip`, merge the real `arthas-core.jar`,
+attach to a live JVM, and verify behaviour over real HTTP. Covered there: `-b`, `-a`, `-e`, `-j` with nested
+generics, `@type` polymorphism, argument rewriting with `#this.skip=false`, `--list` / `--clear` / `--clear-all`,
+`--regex`, `-v`, strict-mode rejection, `springboot --proxy-http` (default and custom route, re-injection),
+`--encrypt` AES round-trip, and jar merge / version validation.
 
 ## FAQ
 

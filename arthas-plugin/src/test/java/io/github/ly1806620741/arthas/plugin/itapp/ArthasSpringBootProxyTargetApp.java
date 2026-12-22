@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 import java.util.ArrayList;
@@ -29,12 +30,26 @@ public class ArthasSpringBootProxyTargetApp {
     }
 
 
+    @org.springframework.context.annotation.Bean
+    public ParamTarget paramTarget() {
+        return new ParamTarget();
+    }
+
+    @org.springframework.context.annotation.Bean
+    public AnimalService animalService() {
+        return new AnimalService();
+    }
+
     @Controller
     static class SampleController {
         private final CglibProxyTarget cglibProxyTarget;
+        private final ParamTarget paramTarget;
+        private final AnimalService animalService;
 
-        SampleController(CglibProxyTarget cglibProxyTarget) {
+        SampleController(CglibProxyTarget cglibProxyTarget, ParamTarget paramTarget, AnimalService animalService) {
             this.cglibProxyTarget = cglibProxyTarget;
+            this.paramTarget = paramTarget;
+            this.animalService = animalService;
         }
 
         @GetMapping("/sample")
@@ -83,6 +98,40 @@ public class ArthasSpringBootProxyTargetApp {
             result.items.add(new JsonUserPayload("origin", new JsonChildPayload("beijing")));
             return result;
         }
+
+        @GetMapping("/mock/param/echo")
+        @ResponseBody
+        public ResponseEntity<String> paramEcho(@RequestParam("name") String name) {
+            return new ResponseEntity<String>(paramTarget.greet(name), HttpStatus.OK);
+        }
+
+        @GetMapping("/mock/animal")
+        @ResponseBody
+        public ResponseEntity<Animal> animal() {
+            return new ResponseEntity<Animal>(animalService.loadAnimal(), HttpStatus.OK);
+        }
+    }
+
+    public static class ParamTarget {
+        public String greet(String name) {
+            return "hello:" + name;
+        }
+    }
+
+    public static class AnimalService {
+        public Animal loadAnimal() {
+            Animal animal = new Animal();
+            animal.name = "origin";
+            return animal;
+        }
+    }
+
+    public static class Animal {
+        public String name;
+    }
+
+    public static class Dog extends Animal {
+        public String breed;
     }
 
     public static class CglibProxyTarget {

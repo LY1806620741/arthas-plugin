@@ -674,6 +674,37 @@ public class MockCommandTest {
         return instrumentation;
     }
 
+    @Test
+    @DisplayName("测试 -v 会把增强后的字节码反编译结果写进命令输出")
+    void testVerbosePrintsDecompiledBytes() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+
+        ClearTarget target = new ClearTarget();
+        MockCommand command = buildAfterMockCommand(ClearTarget.class.getName(), "value",
+                "#this.returnObj=new java.lang.String('mocked')");
+        command.setVerbose(true);
+        CommandProcess commandProcess = mockCommandProcess(instrumentation);
+        try {
+            command.process(commandProcess);
+
+            Mockito.verify(commandProcess).end(Mockito.eq(0), Mockito.eq("OK"));
+            Assertions.assertEquals("mocked", target.value());
+
+            List<String> rendered = new ArrayList<>();
+            Mockito.verify(commandProcess, Mockito.atLeast(2)).appendResult(Mockito.argThat(result -> {
+                if (result instanceof com.taobao.arthas.core.command.model.EchoModel) {
+                    rendered.add(String.valueOf(
+                            ((com.taobao.arthas.core.command.model.EchoModel) result).getContent()));
+                }
+                return true;
+            }));
+            Assertions.assertTrue(rendered.stream().anyMatch(text -> text.contains("Enhanced class")),
+                    () -> "-v 未把增强字节码输出到命令结果: " + rendered);
+        } finally {
+            clearMock(instrumentation, ClearTarget.class.getName(), "value");
+        }
+    }
+
     private CommandProcess mockCommandProcess(Instrumentation instrumentation) {
         CommandProcess commandProcess = Mockito.mock(CommandProcess.class);
         Session session = Mockito.mock(Session.class);

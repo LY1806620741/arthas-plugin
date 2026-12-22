@@ -31,6 +31,7 @@ import com.taobao.arthas.core.command.express.ExpressException;
 import com.taobao.arthas.core.command.express.ExpressFactory;
 import com.taobao.arthas.core.command.klass100.RetransformCommand;
 import com.taobao.arthas.core.command.klass100.RetransformCommand.RetransformEntry;
+import com.taobao.arthas.core.command.model.EchoModel;
 import com.taobao.arthas.core.command.model.EnhancerModelFactory;
 import com.taobao.arthas.core.shell.cli.Completion;
 import com.taobao.arthas.core.shell.cli.CompletionUtils;
@@ -292,6 +293,7 @@ public class MockCommand extends AnnotatedCommand {
                 return;
             }
 
+            StringBuilder verboseOutput = new StringBuilder();
             for (Map.Entry<Class<?>, Set<String>> entry : methodsByTargetClass.entrySet()) {
                 Class<?> targetClass = entry.getKey();
                 Set<String> matchedMethods = entry.getValue();
@@ -300,8 +302,10 @@ public class MockCommand extends AnnotatedCommand {
                 byte[] enhancedBytes = AsmMockEnhancer.enhance(targetClass, allMockedMethods);
 
                 if (verbose) {
-                    logger.info("Enhanced class {} methods {}:\n{}", targetClass.getName(),
-                            allMockedMethods, Decompiler.decompile(enhancedBytes));
+                    // 走命令输出而不是 logger：Arthas 控制台默认不打印插件 logger 的 info 日志
+                    verboseOutput.append("Enhanced class ").append(targetClass.getName())
+                            .append(" methods ").append(allMockedMethods).append(":\n")
+                            .append(Decompiler.decompile(enhancedBytes)).append('\n');
                 }
                 if (!mockClass.contains(targetClass)) {
                     mockClass.add(targetClass);
@@ -320,6 +324,11 @@ public class MockCommand extends AnnotatedCommand {
             inst.retransformClasses(methodsByTargetClass.keySet().toArray(new Class[0]));
 
             process.appendResult(EnhancerModelFactory.create(affect, true, "Mock installed."));
+            if (verboseOutput.length() > 0) {
+                EchoModel echoModel = new EchoModel();
+                echoModel.setContent(verboseOutput.toString());
+                process.appendResult(echoModel);
+            }
             process.end(0, "OK");
         } catch (Throwable e) {
             logger.warn("mock failed.", e);
