@@ -449,6 +449,215 @@ public class MockCommandTest {
         Assertions.assertEquals("corgi", ((JsonDog) animal).breed);
     }
 
+    @Test
+    @DisplayName("测试 -e 在方法执行前抛出指定异常且方法体不执行")
+    void testExceptionOptionThrowsBeforeMethodBody() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+        CommandProcess commandProcess = mockCommandProcess(instrumentation);
+
+        ExceptionTarget target = new ExceptionTarget();
+        try {
+            buildExceptionMockCommand(ExceptionTarget.class.getName(), "run",
+                    "new java.lang.IllegalStateException('boom-before')").process(commandProcess);
+
+            Mockito.verify(commandProcess).end(Mockito.eq(0), Mockito.eq("OK"));
+            IllegalStateException thrown = Assertions.assertThrows(IllegalStateException.class, target::run);
+            Assertions.assertEquals("boom-before", thrown.getMessage());
+            Assertions.assertEquals(0, target.calls, "mock -e 时方法体不应执行");
+        } finally {
+            clearMock(instrumentation, ExceptionTarget.class.getName(), "run");
+        }
+    }
+
+    @Test
+    @DisplayName("测试 -e 表达式结果不是 Throwable 时给出明确报错")
+    void testExceptionOptionRejectsNonThrowableExpression() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+        CommandProcess commandProcess = mockCommandProcess(instrumentation);
+
+        ExceptionTarget target = new ExceptionTarget();
+        try {
+            buildExceptionMockCommand(ExceptionTarget.class.getName(), "run", "123").process(commandProcess);
+            Mockito.verify(commandProcess).end(Mockito.eq(0), Mockito.eq("OK"));
+
+            IllegalArgumentException thrown = Assertions.assertThrows(IllegalArgumentException.class, target::run);
+            Assertions.assertTrue(thrown.getMessage().contains("must evaluate to java.lang.Throwable"), thrown.getMessage());
+            Assertions.assertEquals(0, target.calls);
+        } finally {
+            clearMock(instrumentation, ExceptionTarget.class.getName(), "run");
+        }
+    }
+
+    @Test
+    @DisplayName("测试 strict=true 时 -e 也会在安装阶段被拒绝")
+    void testExceptionOptionRejectedUnderStrictMode() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+        CommandProcess commandProcess = mockCommandProcess(instrumentation);
+
+        ExceptionTarget target = new ExceptionTarget();
+        MockCommand mockCommand = buildExceptionMockCommand(ExceptionTarget.class.getName(), "run",
+                "new java.lang.IllegalStateException('boom-strict')");
+
+        boolean previousStrict = GlobalOptions.strict;
+        GlobalOptions.strict = true;
+        try {
+            mockCommand.process(commandProcess);
+        } finally {
+            GlobalOptions.strict = previousStrict;
+        }
+
+        Mockito.verify(commandProcess).end(Mockito.eq(-1), Mockito.contains("options strict false"));
+        Assertions.assertEquals("origin", target.run());
+        Assertions.assertEquals(1, target.calls);
+    }
+
+    @Test
+    @DisplayName("测试 --list 会展示 exception 配置")
+    void testListMocksShowsExceptionOption() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+
+        try {
+            buildExceptionMockCommand(ExceptionTarget.class.getName(), "run",
+                    "new java.lang.IllegalStateException('boom-list')")
+                    .process(mockCommandProcess(instrumentation));
+
+            MockCommand listCommand = new MockCommand();
+            listCommand.setList(true);
+            CommandProcess listProcess = mockCommandProcess(instrumentation);
+            listCommand.process(listProcess);
+
+            Mockito.verify(listProcess).end(Mockito.eq(0),
+                    Mockito.contains("exception=new java.lang.IllegalStateException"));
+        } finally {
+            clearMock(instrumentation, ExceptionTarget.class.getName(), "run");
+        }
+    }
+
+    @Test
+    @DisplayName("测试 -a 可通过 #this.throwExp 在方法执行后抛异常")
+    void testAfterOgnlCanThrowException() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+        CommandProcess commandProcess = mockCommandProcess(instrumentation);
+
+        AfterThrowTarget target = new AfterThrowTarget();
+        try {
+            buildAfterMockCommand(AfterThrowTarget.class.getName(), "run",
+                    "#this.throwExp=new java.lang.IllegalStateException('boom-after')").process(commandProcess);
+
+            Mockito.verify(commandProcess).end(Mockito.eq(0), Mockito.eq("OK"));
+            IllegalStateException thrown = Assertions.assertThrows(IllegalStateException.class, target::run);
+            Assertions.assertEquals("boom-after", thrown.getMessage());
+            Assertions.assertEquals(1, target.calls, "after 阶段抛异常时方法体应已执行");
+        } finally {
+            clearMock(instrumentation, AfterThrowTarget.class.getName(), "run");
+        }
+    }
+
+    @Test
+    @DisplayName("测试 --clear 能还原被 mock 的方法")
+    void testClearRestoresOriginalBehavior() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+
+        ClearTarget target = new ClearTarget();
+        buildAfterMockCommand(ClearTarget.class.getName(), "value",
+                "#this.returnObj=new java.lang.String('mocked')")
+                .process(mockCommandProcess(instrumentation));
+        Assertions.assertEquals("mocked", target.value());
+
+        clearMock(instrumentation, ClearTarget.class.getName(), "value");
+        Assertions.assertEquals("origin", target.value());
+    }
+
+    @Test
+    @DisplayName("测试 --clear-all 能还原所有被 mock 的类")
+    void testClearAllMocksRestoresEveryClass() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+
+        ClearTarget first = new ClearTarget();
+        AnotherClearTarget second = new AnotherClearTarget();
+        buildAfterMockCommand(ClearTarget.class.getName(), "value",
+                "#this.returnObj=new java.lang.String('mocked')")
+                .process(mockCommandProcess(instrumentation));
+        buildAfterMockCommand(AnotherClearTarget.class.getName(), "value",
+                "#this.returnObj=new java.lang.String('mocked')")
+                .process(mockCommandProcess(instrumentation));
+        Assertions.assertEquals("mocked", first.value());
+        Assertions.assertEquals("mocked", second.value());
+
+        MockCommand clearAll = new MockCommand();
+        clearAll.setClearAll(true);
+        CommandProcess clearAllProcess = mockCommandProcess(instrumentation);
+        clearAll.process(clearAllProcess);
+
+        Mockito.verify(clearAllProcess).end(Mockito.eq(0), Mockito.eq("OK"));
+        Assertions.assertEquals("origin", first.value());
+        Assertions.assertEquals("another-origin", second.value());
+    }
+
+    @Test
+    @DisplayName("测试 -E 正则匹配方法名会 mock 全部命中的方法")
+    void testRegexMethodPatternMocksAllMatchedMethods() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+        CommandProcess commandProcess = mockCommandProcess(instrumentation);
+
+        RegexMethodTarget target = new RegexMethodTarget();
+        try {
+            MockCommand mockCommand = new MockCommand();
+            mockCommand.setMethodPattern("value.*");
+            mockCommand.setAfterOgnl("#this.returnObj=new java.lang.String('mock-regex')");
+            // 正则同时作用于类名，$ 需要转义
+            mockCommand.setClassPattern(java.util.regex.Pattern.quote(RegexMethodTarget.class.getName()));
+            mockCommand.setRegEx(true);
+            mockCommand.process(commandProcess);
+
+            Mockito.verify(commandProcess).end(Mockito.eq(0), Mockito.eq("OK"));
+            Assertions.assertEquals("mock-regex", target.value());
+            Assertions.assertEquals("mock-regex", target.valueExtra());
+        } finally {
+            clearMock(instrumentation, RegexMethodTarget.class.getName(), "value.*");
+        }
+    }
+
+    @Test
+    @DisplayName("测试类名不匹配时返回明确的错误提示")
+    void testClassNotMatchedReturnsError() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+        CommandProcess commandProcess = mockCommandProcess(instrumentation);
+
+        buildAfterMockCommand("com.example.notloaded.NotLoadedTargetXYZ", "value",
+                "#this.returnObj=null").process(commandProcess);
+
+        Mockito.verify(commandProcess).end(Mockito.eq(-1), Mockito.contains("No class matched"));
+    }
+
+    @Test
+    @DisplayName("测试方法名不匹配时返回明确的错误提示")
+    void testMethodNotMatchedReturnsError() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+        CommandProcess commandProcess = mockCommandProcess(instrumentation);
+
+        buildAfterMockCommand(ClearTarget.class.getName(), "noSuchMethod",
+                "#this.returnObj=null").process(commandProcess);
+
+        Mockito.verify(commandProcess).end(Mockito.eq(-1), Mockito.contains("No method matched"));
+    }
+
+    private void clearMock(Instrumentation instrumentation, String classPattern, String methodPattern) {
+        MockCommand clear = new MockCommand();
+        clear.setClassPattern(classPattern);
+        clear.setMethodPattern(methodPattern);
+        clear.setClear(true);
+        clear.process(mockCommandProcess(instrumentation));
+    }
+
+    private MockCommand buildExceptionMockCommand(String classPattern, String methodPattern, String exceptionOgnl) {
+        MockCommand mockCommand = new MockCommand();
+        mockCommand.setClassPattern(classPattern);
+        mockCommand.setMethodPattern(methodPattern);
+        mockCommand.setExceptionOgnl(exceptionOgnl);
+        return mockCommand;
+    }
+
     private Instrumentation installInstrumentation() throws Throwable {
         Instrumentation instrumentation = ByteBuddyAgent.install();
 
@@ -511,6 +720,46 @@ public class MockCommandTest {
 
         String second() {
             return "second";
+        }
+    }
+
+    public static class ExceptionTarget {
+        int calls;
+
+        public String run() {
+            calls++;
+            return "origin";
+        }
+    }
+
+    public static class AfterThrowTarget {
+        int calls;
+
+        public String run() {
+            calls++;
+            return "origin";
+        }
+    }
+
+    public static class ClearTarget {
+        public String value() {
+            return "origin";
+        }
+    }
+
+    public static class AnotherClearTarget {
+        public String value() {
+            return "another-origin";
+        }
+    }
+
+    public static class RegexMethodTarget {
+        public String value() {
+            return "origin";
+        }
+
+        public String valueExtra() {
+            return "origin-extra";
         }
     }
 

@@ -52,6 +52,40 @@ class SpringBootCommandTest {
     @Autowired
     private ApplicationContext applicationContext;
 
+    @Test
+    @DisplayName("未指定 --proxy-http 时给出明确错误而不是静默成功")
+    void commandWithoutActionShouldFailFast() {
+        SpringBootCommand command = new SpringBootCommand();
+        CommandProcess process = Mockito.mock(CommandProcess.class);
+
+        command.process(process);
+
+        Mockito.verify(process).end(Mockito.eq(-1), Mockito.contains("No springboot action specified"));
+    }
+
+    @Test
+    @DisplayName("同一路由重复注入会替换旧路由且转发仍然可用")
+    void repeatedInstallShouldReplaceRouteAndKeepForwarding() throws Exception {
+        for (int i = 0; i < 2; i++) {
+            SpringBootCommand command = new SpringBootCommand();
+            command.setProxyHttp(true);
+            command.setRoutePattern("/arthas/idempotent/**");
+            command.setTargetPort(targetPort);
+
+            CommandProcess process = Mockito.mock(CommandProcess.class);
+            command.process(process);
+            Mockito.verify(process).end(Mockito.eq(0),
+                    Mockito.contains("Route injected successfully: /arthas/idempotent/**"));
+        }
+
+        HttpURLConnection connection = (HttpURLConnection) new URL(
+                "http://127.0.0.1:" + appPort + "/arthas/idempotent/api/idempotent").openConnection();
+        connection.setRequestMethod("GET");
+        Assertions.assertEquals(HttpStatus.OK.value(), connection.getResponseCode());
+        String body = new String(readAllBytes(connection.getInputStream()), StandardCharsets.UTF_8);
+        Assertions.assertTrue(body.contains("GET /api/idempotent"), body);
+    }
+
     @BeforeAll
     static void startTargetServer() throws Exception {
         targetServer = HttpServer.create(new InetSocketAddress(0), 0);

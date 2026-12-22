@@ -42,6 +42,8 @@ final class AsmMockEnhancer {
             new com.alibaba.deps.org.objectweb.asm.commons.Method("getReturnValue", OBJECT_TYPE, new Type[0]);
     private static final com.alibaba.deps.org.objectweb.asm.commons.Method GET_THROWABLE_METHOD =
             new com.alibaba.deps.org.objectweb.asm.commons.Method("getThrowable", THROWABLE_TYPE, new Type[0]);
+    private static final com.alibaba.deps.org.objectweb.asm.commons.Method GET_THROW_EXP_METHOD =
+            new com.alibaba.deps.org.objectweb.asm.commons.Method("getThrowExp", THROWABLE_TYPE, new Type[0]);
 
     private AsmMockEnhancer() {
     }
@@ -169,6 +171,16 @@ final class AsmMockEnhancer {
             Label continueLabel = newLabel();
             loadLocal(contextLocal);
             ifNull(continueLabel);
+
+            // mock -e：advice 已把待抛异常放进 OgnlContext.throwExp，直接抛出并跳过方法体
+            Label noThrowExpLabel = newLabel();
+            loadLocal(contextLocal);
+            invokeVirtual(OGNL_CONTEXT_TYPE, GET_THROW_EXP_METHOD);
+            ifNull(noThrowExpLabel);
+            loadLocal(contextLocal);
+            invokeVirtual(OGNL_CONTEXT_TYPE, GET_THROW_EXP_METHOD);
+            throwException();
+            mark(noThrowExpLabel);
 
             for (int i = 0; i < argumentTypes.length; i++) {
                 loadLocal(argsArrayLocal);

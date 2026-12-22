@@ -1,5 +1,7 @@
 package io.github.ly1806620741.arthas.plugin;
 
+import com.alibaba.arthas.deps.org.slf4j.Logger;
+import com.alibaba.arthas.deps.org.slf4j.LoggerFactory;
 import com.taobao.arthas.core.command.model.EnhancerModelFactory;
 import com.taobao.arthas.core.shell.command.AnnotatedCommand;
 import com.taobao.arthas.core.shell.command.CommandProcess;
@@ -16,6 +18,8 @@ import com.taobao.middleware.cli.annotations.Summary;
         + "  springboot --proxy-http --route /arthas/** --target-port 8563\n"
         + "  springboot --proxy-http --encrypt --encrypt-key arthas --encrypt-iv 0123456789abcdef\n")
 public class SpringBootCommand extends AnnotatedCommand {
+
+    private static final Logger logger = LoggerFactory.getLogger(SpringBootCommand.class);
 
     private boolean proxyHttp;
     private String routePattern = "/arthas/**";
@@ -87,7 +91,9 @@ public class SpringBootCommand extends AnnotatedCommand {
             process.appendResult(EnhancerModelFactory.create(new EnhancerAffect(), true, message));
             process.end(0, message);
         } catch (Throwable e) {
-            process.end(-1, "springboot command failed: " + e.getMessage());
+            logger.warn("springboot command failed", e);
+            String reason = e.getMessage() == null ? e.getClass().getName() : e.getMessage();
+            process.end(-1, "springboot command failed: " + reason);
         }
     }
 }

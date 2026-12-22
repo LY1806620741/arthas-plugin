@@ -52,11 +52,11 @@ import io.github.ly1806620741.arthas.OgnlContext;
 import ognl.OgnlRuntime;
 
 @Name("mock")
-@Summary("Arthas 4.1.4 自定义Mock命令：动态mock指定类的指定方法返回值/抛出异常/修改入参，无侵入不重启")
+@Summary("Arthas 4.1.7 自定义Mock命令：动态mock指定类的指定方法返回值/抛出异常/修改入参，无侵入不重启")
 @Description("Mock命令使用示例：\n" +
         "  1. 立即返回固定值: mock com.demo.UserService getUserById -b '{\"id\":100,\"name\":\"mock-user\"}'\n" +
-        "  2. 执行后修改返回值: mock com.demo.OrderService getOrder -s 'null'\n" +
-        "  3. 抛出指定异常: mock com.demo.PayService pay -e 'new RuntimeException(\"支付失败\")'\n" +
+        "  2. 执行后修改返回值: mock com.demo.OrderService getOrder -a 'null'\n" +
+        "  3. 抛出指定异常(方法体不执行): mock com.demo.PayService pay -e 'new java.lang.IllegalStateException(\"支付失败\")'\n" +
         "  4. 修改方法入参: mock com.demo.UserService updateUser -b '[0, {\"id\":1,\"name\":\"modify\"}]'\n" +
         "  5. 清除指定mock: mock com.demo.UserService getUserById --clear\n" +
         "  6. 查看当前mock列表: mock --list\n" +
@@ -65,7 +65,8 @@ import ognl.OgnlRuntime;
         "  9. -j 预载JSON后替换单个对象入参,arthas受限无法输入中文可以用unicode输入: mock com.demo.UserService save -j '{\"profile\":{\"name\":\"arthas\\u4E2D\\u6587\"}}' -b '#json.profile.name=\"patched\",#this.params[0]=#json,#this.skip=false'\n" +
         " 10. -j 预载JSON数组后替换多个入参: mock com.demo.OrderService create -j '[\"mock\", {\"id\":1}]' -b '#this.params[0]=#json[0],#this.params[1]=#json[1],#this.skip=false'\n" +
         " 11. JSON支持@type指定具体对象类型: mock com.demo.AnimalService load -j '{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}' -a '#this.returnObj=#json'\n" +
-        " 12. 双层多态预解析示例(外层容器+内层元素都带@type): mock com.demo.AnimalService save -j '{\"@type\":\"com.demo.GenericListResult\",\"items\":[{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}]}' -b '#json.items[0].name=\"patched\",#this.params[0]=#json,#this.skip=false'\n")
+        " 12. 双层多态预解析示例(外层容器+内层元素都带@type): mock com.demo.AnimalService save -j '{\"@type\":\"com.demo.GenericListResult\",\"items\":[{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}]}' -b '#json.items[0].name=\"patched\",#this.params[0]=#json,#this.skip=false'\n" +
+        " 13. 执行后抛异常: mock com.demo.PayService pay -a '#this.throwExp=new java.lang.IllegalStateException(\"支付失败\")'\n")
 public class MockCommand extends AnnotatedCommand {
 
     private static final Logger logger = LoggerFactory.getLogger(MockCommand.class);
@@ -75,13 +76,11 @@ public class MockCommand extends AnnotatedCommand {
     private String beforeOgnl;
     private String afterOgnl;
     private String jsonPayload;
-    private boolean isException = false;
+    private String exceptionOgnl;
     private boolean clear = false;
     private boolean clearAll = false;
     private boolean list = false;
-    private Integer sizeLimit = 10 * 1024 * 1024;
     private boolean isRegEx = false;
-    private int numberOfLimit = 100;
     private boolean verbose = false;
 
     private String hashCode;
@@ -123,10 +122,10 @@ public class MockCommand extends AnnotatedCommand {
         this.jsonPayload = jsonPayload;
     }
 
-    @Option(shortName = "e", longName = "exception", flag = true)
-    @Description("Throw exception instead of normal return")
-    public void setException(boolean exception) {
-        isException = exception;
+    @Option(shortName = "e", longName = "exception")
+    @Description("Throw the java.lang.Throwable produced by this OGNL expression, e.g. -e 'new java.lang.IllegalStateException(\"boom\")'; the method body is skipped")
+    public void setExceptionOgnl(String exceptionOgnl) {
+        this.exceptionOgnl = exceptionOgnl;
     }
 
     @Option(longName = "clear", flag = true)
@@ -147,22 +146,10 @@ public class MockCommand extends AnnotatedCommand {
         this.list = list;
     }
 
-    @Option(shortName = "M", longName = "sizeLimit")
-    @Description("Upper size limit in bytes for the result (10 * 1024 * 1024 by default)")
-    public void setSizeLimit(Integer sizeLimit) {
-        this.sizeLimit = sizeLimit;
-    }
-
-    @Option(shortName = "E", longName = "regex", flag = true)
+    @Option(longName = "regex", flag = true)
     @Description("Enable regular expression to match (wildcard matching by default)")
     public void setRegEx(boolean regEx) {
-        isRegEx = regEx;
-    }
-
-    @Option(shortName = "n", longName = "limits")
-    @Description("Threshold of execution times")
-    public void setNumberOfLimit(int numberOfLimit) {
-        this.numberOfLimit = numberOfLimit;
+        this.isRegEx = regEx;
     }
 
     @Option(shortName = "v", longName = "verbose", flag = true)
@@ -191,20 +178,12 @@ public class MockCommand extends AnnotatedCommand {
         return jsonPayload;
     }
 
-    public boolean isException() {
-        return isException;
-    }
-
-    public Integer getSizeLimit() {
-        return sizeLimit;
+    public String getExceptionOgnl() {
+        return exceptionOgnl;
     }
 
     public boolean isRegEx() {
         return isRegEx;
-    }
-
-    public int getNumberOfLimit() {
-        return numberOfLimit;
     }
 
     public boolean isVerbose() {
@@ -414,13 +393,14 @@ public class MockCommand extends AnnotatedCommand {
         for (String methodName : matchedMethods) {
             if (runtimeAdviceClass == OgnlMockAdvice.class) {
                 OgnlMockAdvice.putMockConfig(targetClass, methodName, mockCommand.getBeforeOgnl(),
-                        mockCommand.getAfterOgnl(), mockCommand.getJsonPayload(), GlobalOptions.strict);
+                        mockCommand.getAfterOgnl(), mockCommand.getJsonPayload(), mockCommand.getExceptionOgnl(),
+                        GlobalOptions.strict);
                 continue;
             }
             Method method = runtimeAdviceClass.getMethod("putMockConfig", Class.class, String.class, String.class,
-                    String.class, String.class, boolean.class);
+                    String.class, String.class, String.class, boolean.class);
             method.invoke(null, targetClass, methodName, mockCommand.getBeforeOgnl(), mockCommand.getAfterOgnl(),
-                    mockCommand.getJsonPayload(), GlobalOptions.strict);
+                    mockCommand.getJsonPayload(), mockCommand.getExceptionOgnl(), GlobalOptions.strict);
         }
     }
 
@@ -464,7 +444,8 @@ public class MockCommand extends AnnotatedCommand {
         }
         return !StringUtils.isBlank(beforeOgnl)
                 || !StringUtils.isBlank(afterOgnl)
-                || !StringUtils.isBlank(jsonPayload);
+                || !StringUtils.isBlank(jsonPayload)
+                || !StringUtils.isBlank(exceptionOgnl);
     }
 
     private void clearMock(Instrumentation inst) {
@@ -522,9 +503,9 @@ public class MockCommand extends AnnotatedCommand {
         static Map<Class<?>, Map<String, MockConfig>> mockCommands = new ConcurrentHashMap<>();
 
         public static void putMockConfig(Class<?> clz, String methodPattern, String beforeOgnl, String afterOgnl,
-                String jsonPayload, boolean strict) {
+                String jsonPayload, String exceptionOgnl, boolean strict) {
             mockCommands.computeIfAbsent(clz, key -> new ConcurrentHashMap<>())
-                    .put(methodPattern, new MockConfig(beforeOgnl, afterOgnl, jsonPayload, strict));
+                    .put(methodPattern, new MockConfig(beforeOgnl, afterOgnl, jsonPayload, exceptionOgnl, strict));
         }
 
         public static void removeMock(Class<?> clz) {
@@ -549,6 +530,7 @@ public class MockCommand extends AnnotatedCommand {
                             + " [before=" + config.getBeforeOgnl()
                             + ", after=" + config.getAfterOgnl()
                             + ", json=" + config.getJsonPayload()
+                            + ", exception=" + config.getExceptionOgnl()
                             + ", strict=" + config.isStrict() + "]");
                 }
             }
@@ -567,7 +549,8 @@ public class MockCommand extends AnnotatedCommand {
 
             ognlContext.setOriginReturnObj(returned);
             if (!Boolean.TRUE.equals(ognlContext.skip)) {
-                ognlContext.setReturnObj(returned);
+                // 还原原始返回值但不算作“OGNL 已覆盖返回值”，null 才能被显式 mock 出来
+                ognlContext.resetReturnObj(returned);
             }
             ognlContext.setThrowExp(thrown);
 
@@ -575,7 +558,7 @@ public class MockCommand extends AnnotatedCommand {
 
             Object finalReturn = returned;
             Throwable finalThrowable = thrown;
-            if (!Optional.empty().equals(ognlContext.returnObj)) {
+            if (ognlContext.isReturnObjAssigned()) {
                 finalReturn = ognlContext.returnObj;
                 finalThrowable = null;
             }
@@ -606,28 +589,53 @@ public class MockCommand extends AnnotatedCommand {
             }
 
             OgnlContext ognlContext;
-            String express;
             if (isAfter) {
                 ognlContext = (OgnlContext) target;
                 if (mockConfig.getAfterOgnl() == null) {
                     return ognlContext;
                 }
-                express = mockConfig.getAfterOgnl();
             } else {
                 ognlContext = OgnlContext.init(clazz.getClassLoader(), clazz, resolveArthasMethod(clazz, methodName),
                         target, args, null);
-                if (mockConfig.getBeforeOgnl() == null) {
+                if (mockConfig.getBeforeOgnl() == null && StringUtils.isBlank(mockConfig.getExceptionOgnl())) {
+                    // 只有 -a 时方法体仍需正常执行，mock 只替换返回值/异常
+                    ognlContext.skip = false;
                     return ognlContext;
                 }
-                express = mockConfig.getBeforeOgnl();
             }
 
-            express = normalizeJsonAlias(express);
+            Object exceptionResult = null;
+            boolean hasExceptionMock = false;
             try {
                 bindJsonArgumentIfNecessary(ognlContext, clazz, methodName, mockConfig, isAfter);
-                getExpressionResult(express, ognlContext, mockConfig.isStrict());
+                if (isAfter) {
+                    getExpressionResult(normalizeJsonAlias(mockConfig.getAfterOgnl()), ognlContext,
+                            mockConfig.isStrict());
+                } else {
+                    if (!StringUtils.isBlank(mockConfig.getExceptionOgnl())) {
+                        hasExceptionMock = true;
+                        exceptionResult = getExpressionResult(normalizeJsonAlias(mockConfig.getExceptionOgnl()),
+                                ognlContext, mockConfig.isStrict());
+                    }
+                    if (mockConfig.getBeforeOgnl() != null) {
+                        getExpressionResult(normalizeJsonAlias(mockConfig.getBeforeOgnl()), ognlContext,
+                                mockConfig.isStrict());
+                    }
+                }
             } catch (Throwable e) {
                 throw MockCommand.propagateMockException(e);
+            }
+
+            if (hasExceptionMock) {
+                // 校验放在 catch 之外，避免明确的参数错误被包装成 RuntimeException
+                if (!(exceptionResult instanceof Throwable)) {
+                    throw new IllegalArgumentException(
+                            "mock --exception expression must evaluate to java.lang.Throwable, but got "
+                                    + (exceptionResult == null ? "null" : exceptionResult.getClass().getName())
+                                    + ", for example: -e 'new java.lang.IllegalStateException(\"boom\")'");
+                }
+                ognlContext.setThrowExp((Throwable) exceptionResult);
+                ognlContext.skip = true;
             }
 
             return ognlContext;
@@ -842,12 +850,15 @@ public class MockCommand extends AnnotatedCommand {
             private final String beforeOgnl;
             private final String afterOgnl;
             private final String jsonPayload;
+            private final String exceptionOgnl;
             private final boolean strict;
 
-            private MockConfig(String beforeOgnl, String afterOgnl, String jsonPayload, boolean strict) {
+            private MockConfig(String beforeOgnl, String afterOgnl, String jsonPayload, String exceptionOgnl,
+                    boolean strict) {
                 this.beforeOgnl = beforeOgnl;
                 this.afterOgnl = afterOgnl;
                 this.jsonPayload = jsonPayload;
+                this.exceptionOgnl = exceptionOgnl;
                 this.strict = strict;
             }
 
@@ -861,6 +872,10 @@ public class MockCommand extends AnnotatedCommand {
 
             private String getJsonPayload() {
                 return jsonPayload;
+            }
+
+            private String getExceptionOgnl() {
+                return exceptionOgnl;
             }
 
             private boolean isStrict() {

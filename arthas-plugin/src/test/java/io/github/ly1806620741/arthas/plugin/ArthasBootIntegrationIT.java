@@ -169,6 +169,23 @@ class ArthasBootIntegrationIT {
             Assertions.assertTrue(proxiedOutput.contains("GET /api/test?foo=bar"),
                     () -> "未通过 springboot 代理观察到后端响应:\n" + proxiedOutput);
 
+            // 回归：重复注入同一路由时必须替换旧路由，不能报 Ambiguous mapping
+            ProcessResult reinjectResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, springbootCommand,
+                    tempDir.resolve("springboot-reinject.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, reinjectResult.exitCode,
+                    () -> "重复注入路由失败，输出:\n" + reinjectResult.output);
+            Assertions.assertFalse(reinjectResult.output.contains("Ambiguous mapping"),
+                    () -> "重复注入路由出现 Ambiguous mapping:\n" + reinjectResult.output);
+            Assertions.assertTrue(reinjectResult.output.contains("Route injected successfully: " + routePattern),
+                    () -> "重复注入路由未成功，输出:\n" + reinjectResult.output);
+
+            String reproxiedOutput = waitForHttpText(
+                    new URL("http://127.0.0.1:" + appPort + "/arthas/plain/api/test?foo=bar"),
+                    "GET /api/test?foo=bar", Duration.ofSeconds(20));
+            Assertions.assertTrue(reproxiedOutput.contains("GET /api/test?foo=bar"),
+                    () -> "重复注入后代理转发失效:\n" + reproxiedOutput);
+
             ProcessResult stopResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, "stop", tempDir.resolve("springboot-stop.log"), Duration.ofSeconds(60));
             Assertions.assertEquals(0, stopResult.exitCode,
@@ -235,6 +252,62 @@ class ArthasBootIntegrationIT {
 
             ProcessResult stopResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, "stop", tempDir.resolve("spring-cglib-stop.log"), Duration.ofSeconds(60));
+            Assertions.assertEquals(0, stopResult.exitCode,
+                    () -> "stop 命令执行失败，输出:\n" + stopResult.output);
+        } finally {
+            destroyProcess(springBootProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
+    @Test
+    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 mock -e 会抛出指定异常")
+    void artifactRegressionShouldThrowMockedException() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-mock-exception-regression-");
+        Path tempDir = artifact.tempDir;
+        Process springBootProcess = null;
+        try {
+            int appPort = findFreePort();
+            Path springBootLog = tempDir.resolve("mock-exception-app.log");
+            springBootProcess = launchSpringBootProxyTargetApp(artifact.moduleDir, springBootLog, appPort);
+            String targetPid = processId(springBootProcess);
+
+            waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/sample"), "sample", Duration.ofSeconds(40));
+            String originalValue = waitForHttpText(
+                    new URL("http://127.0.0.1:" + appPort + "/mock/cglib/debug-value"), "origin",
+                    Duration.ofSeconds(20));
+            Assertions.assertTrue(originalValue.contains("origin"),
+                    () -> "mock 前返回值不符合预期:\n" + originalValue);
+            ensureProcessAlive(springBootProcess, springBootLog);
+
+            int telnetPort = findFreePort();
+            ProcessResult strictResult = runArthasBootCommand(tempDir, telnetPort, targetPid, "options strict false",
+                    tempDir.resolve("mock-exception-options.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, strictResult.exitCode,
+                    () -> "关闭 strict 模式失败，输出:\n" + strictResult.output);
+
+            String mockCommand = "mock " + ArthasSpringBootProxyTargetApp.CglibProxyTarget.class.getName()
+                    + " value -e 'new java.lang.IllegalStateException(\"mock-exception\")';"
+                    + "mock --list";
+            ProcessResult attachResult = runArthasBootCommand(tempDir, telnetPort, targetPid, mockCommand,
+                    tempDir.resolve("mock-exception-attach.log"), Duration.ofSeconds(90));
+
+            Assertions.assertEquals(0, attachResult.exitCode,
+                    () -> "arthas-boot 附着/执行 mock -e 失败，输出:\n" + attachResult.output);
+            Assertions.assertFalse(attachResult.output.contains("command not found"),
+                    () -> "mock 命令未生效，输出:\n" + attachResult.output);
+            Assertions.assertTrue(attachResult.output.contains("Active mocks:")
+                            && attachResult.output.contains("exception=new java.lang.IllegalStateException"),
+                    () -> "mock -e 未进入生效列表:\n" + attachResult.output);
+
+            String thrownBody = waitForHttpResponseText(
+                    new URL("http://127.0.0.1:" + appPort + "/mock/cglib/debug-value"), 500, "mock-exception",
+                    Duration.ofSeconds(20));
+            Assertions.assertTrue(thrownBody.contains("java.lang.IllegalStateException:mock-exception"),
+                    () -> "mock -e 未按预期抛出异常，响应体:\n" + thrownBody);
+
+            ProcessResult stopResult = runArthasBootCommand(tempDir, telnetPort, targetPid, "stop",
+                    tempDir.resolve("mock-exception-stop.log"), Duration.ofSeconds(60));
             Assertions.assertEquals(0, stopResult.exitCode,
                     () -> "stop 命令执行失败，输出:\n" + stopResult.output);
         } finally {
@@ -634,6 +707,14 @@ class ArthasBootIntegrationIT {
     }
 
     private static String waitForHttpText(URL url, String expectedText, Duration timeout) throws Exception {
+        return waitForHttpResponseText(url, 200, expectedText, timeout);
+    }
+
+    /**
+     * 等待指定状态码 + 响应体片段，用于断言 mock 抛异常等非 2xx 场景。
+     */
+    private static String waitForHttpResponseText(URL url, int expectedStatus, String expectedText, Duration timeout)
+            throws Exception {
         long deadline = System.nanoTime() + timeout.toNanos();
         String lastResponse = "";
         while (System.nanoTime() < deadline) {
@@ -646,7 +727,7 @@ class ArthasBootIntegrationIT {
                 int status = connection.getResponseCode();
                 InputStream bodyStream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
                 lastResponse = bodyStream == null ? "" : new String(readAllBytes(bodyStream), StandardCharsets.UTF_8);
-                if (status == 200 && lastResponse.contains(expectedText)) {
+                if (status == expectedStatus && lastResponse.contains(expectedText)) {
                     return lastResponse;
                 }
             } catch (IOException e) {

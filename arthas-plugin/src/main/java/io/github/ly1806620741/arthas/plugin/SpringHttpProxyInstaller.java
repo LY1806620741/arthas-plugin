@@ -326,12 +326,27 @@ final class SpringHttpProxyInstaller {
 
 		private void unregister() {
 			try {
-				Method unregisterMapping = handlerMapping.getClass().getMethod("unregisterMapping",
-						mappingInfo.getClass());
+				Method unregisterMapping = findUnregisterMappingMethod(handlerMapping);
+				if (unregisterMapping == null) {
+					return;
+				}
 				unregisterMapping.invoke(handlerMapping, mappingInfo);
 			} catch (Exception ignore) {
 				// ignore cleanup failures
 			}
+		}
+
+		/**
+		 * AbstractHandlerMethodMapping#unregisterMapping 的泛型参数会被擦除成 Object，
+		 * 通过 mappingInfo.getClass() 精确匹配会抛 NoSuchMethodException，导致旧路由残留。
+		 */
+		private static Method findUnregisterMappingMethod(Object handlerMapping) {
+			for (Method method : handlerMapping.getClass().getMethods()) {
+				if ("unregisterMapping".equals(method.getName()) && method.getParameterTypes().length == 1) {
+					return method;
+				}
+			}
+			return null;
 		}
 	}
 

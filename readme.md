@@ -41,18 +41,45 @@ help mock
 常见示例：
 
 ```text
-# 方法执行前直接改返回值
+# 方法执行前直接改返回值（方法体不执行）
 mock demo.MathGame primeFactors -b '#this.returnObj=@java.util.Arrays@asList(99991,99989)'
 
-# 方法执行后改返回值
+# 方法执行后改返回值（方法体正常执行，再把结果替换成 null）
 mock demo.MathGame primeFactors -a '#this.returnObj=null'
+
+# 方法执行前抛出指定异常（方法体不执行）
+mock demo.PayService pay -e 'new java.lang.IllegalStateException("支付失败")'
+
+# 方法执行后抛出异常
+mock demo.PayService pay -a '#this.throwExp=new java.lang.IllegalStateException("支付失败")'
 
 # 清除单个 mock
 mock demo.MathGame primeFactors --clear
 
+# 查看当前生效的 mock
+mock --list
+
 # 清除全部 mock
 mock --clear-all
 ```
+
+### 选项一览
+
+| 选项 | 说明 |
+| --- | --- |
+| `-b/--beforeOgnl` | 方法执行前执行 OGNL，可改入参或直接返回 |
+| `-a/--afterOgnl` | 方法执行后执行 OGNL，可替换返回值或抛异常 |
+| `-e/--exception` | 抛异常：表达式结果必须是 `Throwable`，方法体不执行 |
+| `-j/--json` | 预载 JSON 到 `#this.json`（别名 `#json`），支持 `@type` 多态 |
+| `--clear` | 清除指定类+方法的 mock |
+| `--clear-all` | 清除全部 mock |
+| `--list` | 列出当前生效的 mock（含 `before/after/json/exception/strict`） |
+| `--regex` | 类名、方法名按正则匹配（默认通配符匹配） |
+| `-v/--verbose` | 输出增强后的字节码反编译结果 |
+
+> 注意：`--clear` 依赖“类名+方法名”，`--clear-all` 会遍历本进程安装过的全部 mock；
+> `-e` 的表达式在安装后运行时求值，写错（结果不是 `Throwable`）会在调用该方法时报
+> `IllegalArgumentException: mock --exception expression must evaluate to java.lang.Throwable`。
 
 ### strict 提示
 
@@ -119,6 +146,16 @@ Route injected successfully: /arthas/** -> 127.0.0.1:8563
 No Spring Boot controllers found in current JVM.
 ```
 
+### 已知边界
+
+- 只支持 Spring MVC（`RequestMappingHandlerMapping`），不支持 WebFlux。
+- 同一路由重复注入会先反注册旧路由再注入，不会残留 `Ambiguous mapping`；但当前**没有**
+  `--remove`/`--list` 入口，撤销注入只能重启 JVM。
+- `--encrypt` 是对称 AES（`AES/CBC/PKCS5Padding`）：请求体必须是密文，响应体会被加密且
+  `Content-Type` 改写为 `text/plain;charset=UTF-8`，因此浏览器直接打开页面不可用，需要自己的
+  客户端加解密。
+- 转发是整包缓冲（非流式），超大上传/下载注意内存占用。
+
 ## 常见问题
 
 ### `mock` 没生效？
@@ -156,7 +193,14 @@ mvn -pl arthas-plugin -Dtest=MockCommandTest test
 # springboot 单测
 mvn -pl arthas-plugin -Dtest=SpringBootCommandTest test
 
-# 制品级集成测试
+# 制品级集成测试（会用官方 arthas-bin 真实增强并 attach，需要能访问 Maven 中央仓库/本地仓库已有 arthas-bin）
 mvn -pl arthas-plugin -Dit.test=ArthasBootIntegrationIT verify
+
+# 全量回归（单测 + 制品级集成测试）
+mvn -pl arthas-plugin verify
 ```
+
+集成测试覆盖：strict 拦截、`mock --list`、`mock -e` 抛异常、Spring CGLIB mock、
+Controller 泛型返回 mock、`springboot --proxy-http` 注入与重复注入替换。
+
 

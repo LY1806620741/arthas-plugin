@@ -41,6 +41,11 @@ public class OgnlContext {
 
     public Object returnObj = Optional.empty();
 
+    /**
+     * OGNL 是否显式设置过 returnObj。用于区分「没设置」和「显式设置成 null」。
+     */
+    private boolean returnObjAssigned = false;
+
     private Object json = Optional.empty();
 
     public static OgnlContext init(ClassLoader loader,
@@ -88,7 +93,19 @@ public class OgnlContext {
     }
 
     public void setReturnObj(Object returnObj) {
+        this.returnObj = returnObj;
+        this.returnObjAssigned = true;
+    }
+
+    /**
+     * 内部还原原始返回值，不改变 {@link #isReturnObjAssigned()} 语义。
+     */
+    public void resetReturnObj(Object returnObj) {
         this.returnObj = returnObj == null ? Optional.empty() : returnObj;
+    }
+
+    public boolean isReturnObjAssigned() {
+        return returnObjAssigned;
     }
 
     public Object getJson() {
