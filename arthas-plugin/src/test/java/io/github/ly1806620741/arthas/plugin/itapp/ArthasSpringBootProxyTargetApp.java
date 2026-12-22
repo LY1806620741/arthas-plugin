@@ -7,6 +7,7 @@ import org.springframework.cglib.proxy.MethodInterceptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
+import org.slf4j.MDC;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
@@ -40,16 +41,24 @@ public class ArthasSpringBootProxyTargetApp {
         return new AnimalService();
     }
 
+    @org.springframework.context.annotation.Bean
+    public TraceTarget traceTarget() {
+        return new TraceTarget();
+    }
+
     @Controller
     static class SampleController {
         private final CglibProxyTarget cglibProxyTarget;
         private final ParamTarget paramTarget;
         private final AnimalService animalService;
+        private final TraceTarget traceTarget;
 
-        SampleController(CglibProxyTarget cglibProxyTarget, ParamTarget paramTarget, AnimalService animalService) {
+        SampleController(CglibProxyTarget cglibProxyTarget, ParamTarget paramTarget, AnimalService animalService,
+                TraceTarget traceTarget) {
             this.cglibProxyTarget = cglibProxyTarget;
             this.paramTarget = paramTarget;
             this.animalService = animalService;
+            this.traceTarget = traceTarget;
         }
 
         @GetMapping("/sample")
@@ -109,6 +118,25 @@ public class ArthasSpringBootProxyTargetApp {
         @ResponseBody
         public ResponseEntity<Animal> animal() {
             return new ResponseEntity<Animal>(animalService.loadAnimal(), HttpStatus.OK);
+        }
+
+        @GetMapping("/mock/trace/value")
+        @ResponseBody
+        public ResponseEntity<String> traceValue(@RequestParam(value = "trace", required = false) String trace) {
+            if (trace != null) {
+                MDC.put("traceId", trace);
+            }
+            try {
+                return new ResponseEntity<String>(traceTarget.value(), HttpStatus.OK);
+            } finally {
+                MDC.remove("traceId");
+            }
+        }
+    }
+
+    public static class TraceTarget {
+        public String value() {
+            return "origin";
         }
     }
 

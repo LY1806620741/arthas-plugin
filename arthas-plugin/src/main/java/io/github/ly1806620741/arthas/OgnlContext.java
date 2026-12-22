@@ -48,6 +48,17 @@ public class OgnlContext {
 
     private Object json = Optional.empty();
 
+    /**
+     * 当前线程的链路 traceId，由 TraceVariableResolver 在表达式执行前注入。
+     * OGNL 里写作 {@code #trace} / {@code #traceId}（会被规范化为 {@code #this.traceId}）。
+     */
+    public String traceId;
+
+    /**
+     * before 阶段命中的 mock 规则，after 阶段复用同一条规则，避免条件被二次求值。
+     */
+    private Object activeMock;
+
     public static OgnlContext init(ClassLoader loader,
             Class<?> clazz,
             ArthasMethod method,
@@ -114,5 +125,21 @@ public class OgnlContext {
 
     public void setJson(Object json) {
         this.json = json == null ? Optional.empty() : json;
+    }
+
+    public String getTraceId() {
+        return traceId;
+    }
+
+    public void setTraceId(String traceId) {
+        this.traceId = traceId;
+    }
+
+    public Object getActiveMock() {
+        return activeMock;
+    }
+
+    public void setActiveMock(Object activeMock) {
+        this.activeMock = activeMock;
     }
 }

@@ -201,7 +201,7 @@ jobs:
               for case in suite.findall('testcase'):
                   print(f"  {case.get('classname')}#{case.get('name')} ({case.get('time')}s)")
 
-          expected_min = 11
+          expected_min = 12
           print(f"\n集成测试汇总: tests={total} failures={failures} errors={errors} skipped={skipped} (要求 >= {expected_min})")
           if total < expected_min or failures or errors or skipped:
               print('::error::集成测试数量不足或存在失败/跳过，制品未通过真实回归')

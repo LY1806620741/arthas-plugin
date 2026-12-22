@@ -656,6 +656,87 @@ class ArthasBootIntegrationIT {
         }
     }
 
+    @Test
+    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 v-trace 变量与 --when 多规则按 traceId 分流")
+    void artifactRegressionShouldSwitchMockCaseByTraceId() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-vtrace-regression-");
+        Path tempDir = artifact.tempDir;
+        Process springBootProcess = null;
+        try {
+            int appPort = findFreePort();
+            Path springBootLog = tempDir.resolve("vtrace-app.log");
+            springBootProcess = launchSpringBootProxyTargetApp(artifact.moduleDir, springBootLog, appPort);
+            String targetPid = processId(springBootProcess);
+
+            waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/sample"), "sample", Duration.ofSeconds(40));
+            URL plainUrl = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value");
+            URL traceAUrl = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=aaaa-1");
+            URL traceBUrl = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=bbbb-2");
+            URL traceCUrl = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=cccc-3");
+            Assertions.assertTrue(waitForHttpText(plainUrl, "origin", Duration.ofSeconds(20)).contains("origin"),
+                    "mock 前返回值不符合预期");
+            ensureProcessAlive(springBootProcess, springBootLog);
+
+            int telnetPort = findFreePort();
+            ProcessResult strictResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "options strict false",
+                    tempDir.resolve("vtrace-options.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, strictResult.exitCode,
+                    () -> "关闭 strict 模式失败，输出:\n" + strictResult.output);
+
+            String traceTarget = ArthasSpringBootProxyTargetApp.TraceTarget.class.getName();
+            String mockCommand = "v-trace --detect;"
+                    + "mock " + traceTarget + " value --when '#trace.startsWith(\"aaaa\")'"
+                    + " -a '#this.returnObj=new java.lang.String(\"case-aaaa\")';"
+                    + "mock " + traceTarget + " value --when '#trace.startswith(\"bbbb\")'"
+                    + " -a '#this.returnObj=new java.lang.String(\"case-bbbb\")';"
+                    + "mock --list";
+            ProcessResult mockResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, mockCommand,
+                    tempDir.resolve("vtrace-attach.log"), Duration.ofSeconds(90));
+
+            Assertions.assertEquals(0, mockResult.exitCode,
+                    () -> "执行 v-trace / --when 规则失败，输出:\n" + mockResult.output);
+            Assertions.assertFalse(mockResult.output.contains("command not found"),
+                    () -> "v-trace 或 mock 命令未生效，输出:\n" + mockResult.output);
+            Assertions.assertTrue(mockResult.output.contains("#trace"),
+                    () -> "v-trace 未输出变量说明:\n" + mockResult.output);
+            Assertions.assertTrue(mockResult.output.contains("MDC(slf4j)"),
+                    () -> "v-trace 未输出 MDC 探测结果:\n" + mockResult.output);
+            Assertions.assertTrue(mockResult.output.contains("rule 1/2")
+                            && mockResult.output.contains("rule 2/2")
+                            && mockResult.output.contains("when=#trace.startsWith(\"aaaa\")"),
+                    () -> "同一方法的两条 --when 规则未同时列出:\n" + mockResult.output);
+
+            Assertions.assertTrue(waitForHttpText(traceAUrl, "case-aaaa", Duration.ofSeconds(20)).contains("case-aaaa"),
+                    "traceId 以 aaaa 开头时未命中第一条规则");
+            Assertions.assertTrue(waitForHttpText(traceBUrl, "case-bbbb", Duration.ofSeconds(20)).contains("case-bbbb"),
+                    "traceId 以 bbbb 开头时未命中第二条规则");
+            Assertions.assertTrue(waitForHttpText(traceCUrl, "origin", Duration.ofSeconds(20)).contains("origin"),
+                    "traceId 不匹配任何条件时应执行原始逻辑");
+
+            String traceEchoCommand = "mock " + traceTarget + " value --clear;"
+                    + "mock " + traceTarget + " value -a '#this.returnObj=\"trace=\"+#this.traceId';mock --list";
+            ProcessResult traceEchoResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, traceEchoCommand,
+                    tempDir.resolve("vtrace-echo.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, traceEchoResult.exitCode,
+                    () -> "执行 traceId 回显规则失败，输出:\n" + traceEchoResult.output);
+            Assertions.assertTrue(waitForHttpText(traceCUrl, "trace=cccc-3", Duration.ofSeconds(20))
+                            .contains("trace=cccc-3"),
+                    "-a 表达式里拿不到 #this.traceId");
+
+            ProcessResult stopResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "mock --clear-all;stop", tempDir.resolve("vtrace-stop.log"),
+                    Duration.ofSeconds(60));
+            Assertions.assertEquals(0, stopResult.exitCode,
+                    () -> "stop 命令执行失败，输出:\n" + stopResult.output);
+        } finally {
+            destroyProcess(springBootProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
     private static PreparedArtifact prepareEnhancedArtifact(String tempDirPrefix) throws Exception {
         Path moduleDir = moduleDir();
         Path targetDir = moduleDir.resolve("target");

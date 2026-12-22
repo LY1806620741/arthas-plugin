@@ -102,6 +102,26 @@ class MockCommandCliParsingTest {
         Assertions.assertTrue(summary.contains("4.1.7"), "Summary 中的 Arthas 版本应与 pom 保持一致: " + summary);
     }
 
+    @Test
+    @DisplayName("CLI 能解析 -w/--when 条件表达式与 v-trace 命令名")
+    void whenOptionAndVTraceCommandShouldParse() {
+        MockCommand command = parse("demo.MathGame", "primeFactors",
+                "-w", "#trace.startsWith(\"aaaa\")", "-a", "#this.returnObj=null");
+        Assertions.assertEquals("#trace.startsWith(\"aaaa\")", command.getWhenOgnl());
+
+        MockCommand longOption = parse("demo.MathGame", "primeFactors",
+                "--when", "#trace.startsWith(\"bbbb\")");
+        Assertions.assertEquals("#trace.startsWith(\"bbbb\")", longOption.getWhenOgnl());
+
+        CLI cli = CLIConfigurator.define(VTraceCommand.class);
+        Assertions.assertEquals("v-trace", cli.getName());
+        CommandLine commandLine = cli.parse(new ArrayList<>(Arrays.asList("--detect", "--mdc-key", "tid")), true);
+        VTraceCommand vTrace = new VTraceCommand();
+        CLIConfigurator.inject(commandLine, vTrace);
+        Assertions.assertTrue(vTrace.isDetect());
+        Assertions.assertEquals("tid", vTrace.getMdcKey());
+    }
+
     private static MockCommand parse(String... args) {
         CLI cli = CLIConfigurator.define(MockCommand.class);
         CommandLine commandLine = cli.parse(new ArrayList<>(Arrays.asList(args)), true);

@@ -67,7 +67,11 @@ import ognl.OgnlRuntime;
         " 10. -j 预载JSON数组后替换多个入参: mock com.demo.OrderService create -j '[\"mock\", {\"id\":1}]' -b '#this.params[0]=#json[0],#this.params[1]=#json[1],#this.skip=false'\n" +
         " 11. JSON支持@type指定具体对象类型: mock com.demo.AnimalService load -j '{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}' -a '#this.returnObj=#json'\n" +
         " 12. 双层多态预解析示例(外层容器+内层元素都带@type): mock com.demo.AnimalService save -j '{\"@type\":\"com.demo.GenericListResult\",\"items\":[{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}]}' -b '#json.items[0].name=\"patched\",#this.params[0]=#json,#this.skip=false'\n" +
-        " 13. 执行后抛异常: mock com.demo.PayService pay -a '#this.throwExp=new java.lang.IllegalStateException(\"支付失败\")'\n")
+        " 13. 执行后抛异常: mock com.demo.PayService pay -a '#this.throwExp=new java.lang.IllegalStateException(\"支付失败\")'\n" +
+        " 14. 按 traceId 分流(需 v-trace, 自动识别 MDC/OpenTelemetry/SkyWalking): mock com.demo.OrderService getOrder --when '#trace.startsWith(\"aaaa\")' -a '#this.returnObj=new com.demo.Order(\"CASE-A\", 1)'\n" +
+        " 15. 同一方法写入多条规则, 不同 case 不同效果: mock com.demo.OrderService getOrder --when '#trace.startsWith(\"bbbb\")' -a '#this.returnObj=new com.demo.Order(\"CASE-B\", 2)'\n" +
+        " 16. 把 traceId 直接塞进返回值: mock com.demo.OrderService getOrder -a '#this.returnObj=\"trace=\"+#this.traceId'\n" +
+        " 17. 查看 trace 变量状态: v-trace --detect\n")
 public class MockCommand extends AnnotatedCommand {
 
     private static final Logger logger = LoggerFactory.getLogger(MockCommand.class);
@@ -78,6 +82,7 @@ public class MockCommand extends AnnotatedCommand {
     private String afterOgnl;
     private String jsonPayload;
     private String exceptionOgnl;
+    private String whenOgnl;
     private boolean clear = false;
     private boolean clearAll = false;
     private boolean list = false;
@@ -135,6 +140,13 @@ public class MockCommand extends AnnotatedCommand {
         this.clear = clear;
     }
 
+    @Option(shortName = "w", longName = "when")
+    @Description("Conditional OGNL expression: the rule only takes effect when it evaluates to true, e.g. --when '#trace.startsWith(\"aaaa\")'. "
+            + "Rules are matched in registration order; a rule without --when works as fallback")
+    public void setWhenOgnl(String whenOgnl) {
+        this.whenOgnl = whenOgnl;
+    }
+
     @Option(longName = "clear-all", flag = true)
     @Description("Clear all mocks")
     public void setClearAll(boolean clearAll) {
@@ -181,6 +193,10 @@ public class MockCommand extends AnnotatedCommand {
 
     public String getExceptionOgnl() {
         return exceptionOgnl;
+    }
+
+    public String getWhenOgnl() {
+        return whenOgnl;
     }
 
     public boolean isRegEx() {
@@ -403,13 +419,14 @@ public class MockCommand extends AnnotatedCommand {
             if (runtimeAdviceClass == OgnlMockAdvice.class) {
                 OgnlMockAdvice.putMockConfig(targetClass, methodName, mockCommand.getBeforeOgnl(),
                         mockCommand.getAfterOgnl(), mockCommand.getJsonPayload(), mockCommand.getExceptionOgnl(),
-                        GlobalOptions.strict);
+                        mockCommand.getWhenOgnl(), GlobalOptions.strict);
                 continue;
             }
             Method method = runtimeAdviceClass.getMethod("putMockConfig", Class.class, String.class, String.class,
-                    String.class, String.class, String.class, boolean.class);
+                    String.class, String.class, String.class, String.class, boolean.class);
             method.invoke(null, targetClass, methodName, mockCommand.getBeforeOgnl(), mockCommand.getAfterOgnl(),
-                    mockCommand.getJsonPayload(), mockCommand.getExceptionOgnl(), GlobalOptions.strict);
+                    mockCommand.getJsonPayload(), mockCommand.getExceptionOgnl(), mockCommand.getWhenOgnl(),
+                    GlobalOptions.strict);
         }
     }
 
@@ -454,7 +471,8 @@ public class MockCommand extends AnnotatedCommand {
         return !StringUtils.isBlank(beforeOgnl)
                 || !StringUtils.isBlank(afterOgnl)
                 || !StringUtils.isBlank(jsonPayload)
-                || !StringUtils.isBlank(exceptionOgnl);
+                || !StringUtils.isBlank(exceptionOgnl)
+                || !StringUtils.isBlank(whenOgnl);
     }
 
     private void clearMock(Instrumentation inst) {
@@ -509,12 +527,32 @@ public class MockCommand extends AnnotatedCommand {
                 JSONReader.Feature.SupportAutoType
         };
 
-        static Map<Class<?>, Map<String, MockConfig>> mockCommands = new ConcurrentHashMap<>();
+        static Map<Class<?>, Map<String, List<MockConfig>>> mockCommands = new ConcurrentHashMap<>();
 
+        /**
+         * 注册一条 mock 规则。
+         *
+         * <p>不带 {@code --when} 的规则是兜底规则：注册时会清空该方法的其它规则（保持"重新 mock 即覆盖"的旧语义）；
+         * 带 {@code --when} 的规则是条件规则：追加到列表，同一条表达式会被替换，多条按注册顺序匹配。</p>
+         */
         public static void putMockConfig(Class<?> clz, String methodPattern, String beforeOgnl, String afterOgnl,
-                String jsonPayload, String exceptionOgnl, boolean strict) {
-            mockCommands.computeIfAbsent(clz, key -> new ConcurrentHashMap<>())
-                    .put(methodPattern, new MockConfig(beforeOgnl, afterOgnl, jsonPayload, exceptionOgnl, strict));
+                String jsonPayload, String exceptionOgnl, String whenOgnl, boolean strict) {
+            Map<String, List<MockConfig>> methodMocks = mockCommands.computeIfAbsent(clz,
+                    key -> new ConcurrentHashMap<>());
+            methodMocks.compute(methodPattern, (method, existing) -> {
+                List<MockConfig> rules = existing == null ? new ArrayList<>() : new ArrayList<>(existing);
+                if (StringUtils.isBlank(whenOgnl)) {
+                    rules.clear();
+                } else {
+                    for (int i = rules.size() - 1; i >= 0; i--) {
+                        if (whenOgnl.equals(rules.get(i).getWhenOgnl())) {
+                            rules.remove(i);
+                        }
+                    }
+                }
+                rules.add(new MockConfig(beforeOgnl, afterOgnl, jsonPayload, exceptionOgnl, whenOgnl, strict));
+                return rules;
+            });
         }
 
         public static void removeMock(Class<?> clz) {
@@ -522,7 +560,7 @@ public class MockCommand extends AnnotatedCommand {
         }
 
         public static String[] getMockedMethods(Class<?> clz) {
-            Map<String, MockConfig> methodMocks = mockCommands.get(clz);
+            Map<String, List<MockConfig>> methodMocks = mockCommands.get(clz);
             if (methodMocks == null || methodMocks.isEmpty()) {
                 return new String[0];
             }
@@ -531,16 +569,22 @@ public class MockCommand extends AnnotatedCommand {
 
         public static List<String> describeMocks() {
             List<String> lines = new ArrayList<>();
-            for (Map.Entry<Class<?>, Map<String, MockConfig>> classEntry : mockCommands.entrySet()) {
+            for (Map.Entry<Class<?>, Map<String, List<MockConfig>>> classEntry : mockCommands.entrySet()) {
                 String className = classEntry.getKey().getName();
-                for (Map.Entry<String, MockConfig> methodEntry : classEntry.getValue().entrySet()) {
-                    MockConfig config = methodEntry.getValue();
-                    lines.add(className + "#" + methodEntry.getKey()
-                            + " [before=" + config.getBeforeOgnl()
-                            + ", after=" + config.getAfterOgnl()
-                            + ", json=" + config.getJsonPayload()
-                            + ", exception=" + config.getExceptionOgnl()
-                            + ", strict=" + config.isStrict() + "]");
+                for (Map.Entry<String, List<MockConfig>> methodEntry : classEntry.getValue().entrySet()) {
+                    List<MockConfig> rules = methodEntry.getValue();
+                    for (int i = 0; i < rules.size(); i++) {
+                        MockConfig config = rules.get(i);
+                        String prefix = className + "#" + methodEntry.getKey()
+                                + (rules.size() > 1 ? "[rule " + (i + 1) + "/" + rules.size() + "]" : "");
+                        lines.add(prefix
+                                + " [when=" + (config.getWhenOgnl() == null ? "<always>" : config.getWhenOgnl())
+                                + ", before=" + config.getBeforeOgnl()
+                                + ", after=" + config.getAfterOgnl()
+                                + ", json=" + config.getJsonPayload()
+                                + ", exception=" + config.getExceptionOgnl()
+                                + ", strict=" + config.isStrict() + "]");
+                    }
                 }
             }
             Collections.sort(lines);
@@ -582,8 +626,10 @@ public class MockCommand extends AnnotatedCommand {
                 String methodName,
                 Object[] args,
                 boolean isAfter) {
-            MockConfig mockConfig = getMockCommand(clazz, methodName);
-            if (isAfter && target instanceof OgnlContext) {
+            if (isAfter) {
+                if (!(target instanceof OgnlContext)) {
+                    return null;
+                }
                 OgnlContext existingContext = (OgnlContext) target;
                 if (clazz == null) {
                     clazz = existingContext.getClazz();
@@ -591,45 +637,57 @@ public class MockCommand extends AnnotatedCommand {
                 if (methodName == null && existingContext.getMethod() != null) {
                     methodName = existingContext.getMethod().getName();
                 }
-                mockConfig = getMockCommand(clazz, methodName);
+                MockConfig afterConfig = asMockConfig(existingContext.getActiveMock());
+                if (afterConfig == null) {
+                    afterConfig = selectMockConfig(getMockConfigs(clazz, methodName), existingContext);
+                }
+                if (afterConfig == null || afterConfig.getAfterOgnl() == null) {
+                    return existingContext;
+                }
+                existingContext.setActiveMock(afterConfig);
+                try {
+                    bindJsonArgumentIfNecessary(existingContext, clazz, methodName, afterConfig, true);
+                    getExpressionResult(afterConfig.getAfterOgnl(), existingContext, afterConfig.isStrict());
+                } catch (Throwable e) {
+                    throw MockCommand.propagateMockException(e);
+                }
+                return existingContext;
             }
-            if (mockConfig == null) {
+
+            List<MockConfig> rules = getMockConfigs(clazz, methodName);
+            if (rules == null || rules.isEmpty()) {
                 return null;
             }
 
-            OgnlContext ognlContext;
-            if (isAfter) {
-                ognlContext = (OgnlContext) target;
-                if (mockConfig.getAfterOgnl() == null) {
-                    return ognlContext;
-                }
-            } else {
-                ognlContext = OgnlContext.init(clazz.getClassLoader(), clazz, resolveArthasMethod(clazz, methodName),
-                        target, args, null);
-                if (mockConfig.getBeforeOgnl() == null && StringUtils.isBlank(mockConfig.getExceptionOgnl())) {
-                    // 只有 -a 时方法体仍需正常执行，mock 只替换返回值/异常
-                    ognlContext.skip = false;
-                    return ognlContext;
-                }
+            OgnlContext ognlContext = OgnlContext.init(clazz.getClassLoader(), clazz,
+                    resolveArthasMethod(clazz, methodName), target, args, null);
+            bindTraceVariable(ognlContext);
+
+            MockConfig mockConfig = selectMockConfig(rules, ognlContext);
+            if (mockConfig == null) {
+                // 所有 --when 条件都不满足：按原始逻辑执行，不做任何 mock
+                ognlContext.skip = false;
+                return ognlContext;
+            }
+            ognlContext.setActiveMock(mockConfig);
+
+            if (mockConfig.getBeforeOgnl() == null && StringUtils.isBlank(mockConfig.getExceptionOgnl())) {
+                // 只有 -a 时方法体仍需正常执行，mock 只替换返回值/异常
+                ognlContext.skip = false;
+                return ognlContext;
             }
 
             Object exceptionResult = null;
             boolean hasExceptionMock = false;
             try {
-                bindJsonArgumentIfNecessary(ognlContext, clazz, methodName, mockConfig, isAfter);
-                if (isAfter) {
-                    getExpressionResult(normalizeJsonAlias(mockConfig.getAfterOgnl()), ognlContext,
+                bindJsonArgumentIfNecessary(ognlContext, clazz, methodName, mockConfig, false);
+                if (!StringUtils.isBlank(mockConfig.getExceptionOgnl())) {
+                    hasExceptionMock = true;
+                    exceptionResult = getExpressionResult(mockConfig.getExceptionOgnl(), ognlContext,
                             mockConfig.isStrict());
-                } else {
-                    if (!StringUtils.isBlank(mockConfig.getExceptionOgnl())) {
-                        hasExceptionMock = true;
-                        exceptionResult = getExpressionResult(normalizeJsonAlias(mockConfig.getExceptionOgnl()),
-                                ognlContext, mockConfig.isStrict());
-                    }
-                    if (mockConfig.getBeforeOgnl() != null) {
-                        getExpressionResult(normalizeJsonAlias(mockConfig.getBeforeOgnl()), ognlContext,
-                                mockConfig.isStrict());
-                    }
+                }
+                if (mockConfig.getBeforeOgnl() != null) {
+                    getExpressionResult(mockConfig.getBeforeOgnl(), ognlContext, mockConfig.isStrict());
                 }
             } catch (Throwable e) {
                 throw MockCommand.propagateMockException(e);
@@ -690,10 +748,63 @@ public class MockCommand extends AnnotatedCommand {
                 throws ExpressException {
             StrictState strictState = syncStrictState(strict);
             try {
-                return ExpressFactory.threadLocalExpress(ognlContext).get(express);
+                return ExpressFactory.threadLocalExpress(ognlContext).get(normalizeMockExpression(express));
             } finally {
                 restoreStrictState(strictState);
             }
+        }
+
+        /**
+         * mock 表达式规范化：
+         * <ul>
+         *   <li>{@code #json} -&gt; {@code #this.json}</li>
+         *   <li>{@code #trace} / {@code #traceId} -&gt; {@code #this.traceId}（v-trace 注入的扩展变量）</li>
+         *   <li>{@code .startswith(} / {@code .endswith(} -&gt; {@code .startsWith(} / {@code .endsWith(}</li>
+         * </ul>
+         */
+        private static String normalizeMockExpression(String express) {
+            if (express == null || express.isEmpty()) {
+                return express;
+            }
+            String normalized = normalizeJsonAlias(express);
+            normalized = replaceOutsideQuotes(normalized, "#traceId", "#this.traceId", true);
+            normalized = replaceOutsideQuotes(normalized, "#trace", "#this.traceId", true);
+            normalized = replaceOutsideQuotes(normalized, ".startswith(", ".startsWith(", false);
+            normalized = replaceOutsideQuotes(normalized, ".endswith(", ".endsWith(", false);
+            return normalized;
+        }
+
+        private static String replaceOutsideQuotes(String express, String target, String replacement,
+                boolean requireIdentifierBoundary) {
+            StringBuilder builder = new StringBuilder(express.length() + 16);
+            boolean inSingleQuote = false;
+            boolean inDoubleQuote = false;
+            int index = 0;
+            while (index < express.length()) {
+                char ch = express.charAt(index);
+                if (ch == '\'' && !inDoubleQuote && !isEscaped(express, index)) {
+                    inSingleQuote = !inSingleQuote;
+                } else if (ch == '"' && !inSingleQuote && !isEscaped(express, index)) {
+                    inDoubleQuote = !inDoubleQuote;
+                }
+                if (!inSingleQuote && !inDoubleQuote && express.startsWith(target, index)
+                        && (!requireIdentifierBoundary || hasIdentifierBoundary(express, index + target.length()))) {
+                    builder.append(replacement);
+                    index += target.length();
+                    continue;
+                }
+                builder.append(ch);
+                index++;
+            }
+            return builder.toString();
+        }
+
+        private static boolean hasIdentifierBoundary(String express, int index) {
+            if (index >= express.length()) {
+                return true;
+            }
+            char next = express.charAt(index);
+            return !Character.isLetterOrDigit(next) && next != '_' && next != '$';
         }
 
         private static StrictState syncStrictState(boolean strict) {
@@ -843,15 +954,51 @@ public class MockCommand extends AnnotatedCommand {
                     .invoke(unsafe, staticFieldBase, staticFieldOffset, value);
         }
 
-        private static MockConfig getMockCommand(Class<?> clazz, String methodName) {
+        private static List<MockConfig> getMockConfigs(Class<?> clazz, String methodName) {
             if (clazz == null || methodName == null) {
                 return null;
             }
-            Map<String, MockConfig> methodMocks = mockCommands.get(clazz);
+            Map<String, List<MockConfig>> methodMocks = mockCommands.get(clazz);
             if (methodMocks == null) {
                 return null;
             }
             return methodMocks.get(methodName);
+        }
+
+        private static MockConfig selectMockConfig(List<MockConfig> rules, OgnlContext ognlContext) {
+            if (rules == null || rules.isEmpty()) {
+                return null;
+            }
+            for (MockConfig rule : rules) {
+                String whenOgnl = rule.getWhenOgnl();
+                if (whenOgnl == null || whenOgnl.trim().isEmpty()) {
+                    return rule;
+                }
+                try {
+                    Object matched = getExpressionResult(whenOgnl, ognlContext, rule.isStrict());
+                    if (Boolean.TRUE.equals(matched)) {
+                        return rule;
+                    }
+                } catch (Throwable e) {
+                    logger.debug("mock --when expression failed, treat as not matched: {}", whenOgnl, e);
+                }
+            }
+            return null;
+        }
+
+        private static MockConfig asMockConfig(Object activeMock) {
+            return activeMock instanceof MockConfig ? (MockConfig) activeMock : null;
+        }
+
+        private static void bindTraceVariable(OgnlContext ognlContext) {
+            if (ognlContext == null || ognlContext.getTraceId() != null) {
+                return;
+            }
+            try {
+                ognlContext.setTraceId(TraceVariableResolver.resolve());
+            } catch (Throwable e) {
+                logger.debug("Failed to resolve trace variable for mock.", e);
+            }
         }
 
 
@@ -860,14 +1007,16 @@ public class MockCommand extends AnnotatedCommand {
             private final String afterOgnl;
             private final String jsonPayload;
             private final String exceptionOgnl;
+            private final String whenOgnl;
             private final boolean strict;
 
             private MockConfig(String beforeOgnl, String afterOgnl, String jsonPayload, String exceptionOgnl,
-                    boolean strict) {
+                    String whenOgnl, boolean strict) {
                 this.beforeOgnl = beforeOgnl;
                 this.afterOgnl = afterOgnl;
                 this.jsonPayload = jsonPayload;
                 this.exceptionOgnl = exceptionOgnl;
+                this.whenOgnl = whenOgnl;
                 this.strict = strict;
             }
 
@@ -885,6 +1034,10 @@ public class MockCommand extends AnnotatedCommand {
 
             private String getExceptionOgnl() {
                 return exceptionOgnl;
+            }
+
+            private String getWhenOgnl() {
+                return whenOgnl;
             }
 
             private boolean isStrict() {

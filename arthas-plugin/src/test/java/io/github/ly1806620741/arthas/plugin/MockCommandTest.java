@@ -705,6 +705,128 @@ public class MockCommandTest {
         }
     }
 
+    @Test
+    @DisplayName("测试 --when 条件规则按注册顺序选择，未命中时保持原逻辑")
+    void testWhenRulesSelectCaseByCase() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+
+        CaseTarget target = new CaseTarget();
+        try {
+            buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0].equals(\"aaaa\")", "#this.returnObj=\"case-a\"")
+                    .process(mockCommandProcess(instrumentation));
+            buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0].equals(\"bbbb\")", "#this.returnObj=\"case-b\"")
+                    .process(mockCommandProcess(instrumentation));
+
+            Assertions.assertEquals("case-a", target.value("aaaa"));
+            Assertions.assertEquals("case-b", target.value("bbbb"));
+            Assertions.assertEquals("origin:cccc", target.value("cccc"),
+                    "所有 --when 条件都不命中时应执行原始逻辑");
+        } finally {
+            clearMock(instrumentation, CaseTarget.class.getName(), "value");
+        }
+    }
+
+    @Test
+    @DisplayName("测试 #trace 扩展变量可用于 --when 与 -a 表达式")
+    void testTraceVariableInWhenAndAfterExpression() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+
+        CaseTarget target = new CaseTarget();
+        try {
+            TraceVariableResolver.setOverride("aaaa-1");
+            buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#trace.startsWith(\"aaaa\")", "#this.returnObj=\"trace-a:\"+#this.traceId")
+                    .process(mockCommandProcess(instrumentation));
+            TraceVariableResolver.setOverride("bbbb-2");
+            buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#trace.startswith(\"bbbb\")", "#this.returnObj=\"trace-b:\"+#trace")
+                    .process(mockCommandProcess(instrumentation));
+
+            TraceVariableResolver.setOverride("aaaa-1");
+            Assertions.assertEquals("trace-a:aaaa-1", target.value("x"));
+            TraceVariableResolver.setOverride("bbbb-2");
+            Assertions.assertEquals("trace-b:bbbb-2", target.value("x"));
+
+            TraceVariableResolver.clearOverride();
+            Assertions.assertEquals("origin:x", target.value("x"),
+                    "没有 traceId 时规则不命中，应保持原逻辑");
+        } finally {
+            TraceVariableResolver.clearOverride();
+            clearMock(instrumentation, CaseTarget.class.getName(), "value");
+        }
+    }
+
+    @Test
+    @DisplayName("测试不带 --when 的规则会覆盖同方法的旧规则，--list 只显示一条")
+    void testDefaultRuleReplacesPreviousRule() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+
+        CaseTarget target = new CaseTarget();
+        try {
+            buildAfterMockCommand(CaseTarget.class.getName(), "value", "#this.returnObj=\"first\"")
+                    .process(mockCommandProcess(instrumentation));
+            Assertions.assertEquals("first", target.value("x"));
+
+            buildAfterMockCommand(CaseTarget.class.getName(), "value", "#this.returnObj=\"second\"")
+                    .process(mockCommandProcess(instrumentation));
+            Assertions.assertEquals("second", target.value("x"));
+
+            CommandProcess listProcess = mockCommandProcess(instrumentation);
+            MockCommand list = new MockCommand();
+            list.setList(true);
+            list.process(listProcess);
+            Mockito.verify(listProcess).end(Mockito.eq(0), Mockito.argThat(message ->
+                    message != null && message.contains("when=<always>") && !message.contains("rule 2/")));
+        } finally {
+            clearMock(instrumentation, CaseTarget.class.getName(), "value");
+        }
+    }
+
+    @Test
+    @DisplayName("测试 v-trace 命令输出变量说明与组件探测结果")
+    void testVTraceCommandPrintsVariableAndDetection() {
+        VTraceCommand command = new VTraceCommand();
+        command.setDetect(true);
+        command.setMdcKey("tid");
+
+        CommandProcess commandProcess = Mockito.mock(CommandProcess.class);
+        java.util.List<String> rendered = new ArrayList<>();
+        Mockito.doAnswer(invocation -> {
+            Object result = invocation.getArgument(0);
+            if (result instanceof com.taobao.arthas.core.command.model.EchoModel) {
+                rendered.add(String.valueOf(
+                        ((com.taobao.arthas.core.command.model.EchoModel) result).getContent()));
+            }
+            return null;
+        }).when(commandProcess).appendResult(Mockito.any());
+
+        command.process(commandProcess);
+
+        Mockito.verify(commandProcess).end(Mockito.eq(0), Mockito.eq("OK"));
+        String output = String.join("\n", rendered);
+        Assertions.assertTrue(output.contains("#trace"), () -> "v-trace 未说明 #trace 变量: " + output);
+        Assertions.assertTrue(output.contains("--when"), () -> "v-trace 未给出用法示例: " + output);
+        Assertions.assertTrue(output.contains("enabled"), () -> "v-trace 未输出开关状态: " + output);
+        Assertions.assertTrue(output.contains("MDC(slf4j)"), () -> "v-trace 未输出组件探测结果: " + output);
+        Assertions.assertEquals("tid", TraceVariableResolver.getPreferredMdcKey());
+        TraceVariableResolver.setPreferredMdcKey(null);
+    }
+
+    private MockCommand buildWhenMockCommand(String classPattern, String methodPattern, String whenOgnl,
+            String afterOgnl) {
+        MockCommand mockCommand = buildAfterMockCommand(classPattern, methodPattern, afterOgnl);
+        mockCommand.setWhenOgnl(whenOgnl);
+        return mockCommand;
+    }
+
+    public static class CaseTarget {
+        public String value(String caseId) {
+            return "origin:" + caseId;
+        }
+    }
+
     private CommandProcess mockCommandProcess(Instrumentation instrumentation) {
         CommandProcess commandProcess = Mockito.mock(CommandProcess.class);
         Session session = Mockito.mock(Session.class);
