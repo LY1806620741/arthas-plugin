@@ -240,6 +240,14 @@ mvn -pl arthas-plugin verify
 
 当前规模：`mvn -pl arthas-plugin verify` 共 **48 个单测 + 11 个集成测试**，全部通过。
 
+GitHub Actions 也分两层跑，且**集成测试用的是构建出来的 jar 制品本身**：
+
+1. `build` job：`mvn clean package`（含单测）→ 产出 `arthas-plugin-*.jar` + sha256，上传为 artifact；
+2. `integration-test` job：下载上一步的 jar → 放进 `arthas-plugin/target/` → `test-compile` → `failsafe:integration-test`
+   （真实增强 `arthas-core.jar`、真实 attach、真实 HTTP 断言）→ 解析 `failsafe-reports` 并**强制校验至少 11 个用例、
+   0 失败 0 跳过**，报告作为 artifact 上传；
+3. `release` job 依赖前两个 job 成功才会发布。
+
 
 ## 常见问题
 
@@ -349,7 +357,15 @@ Coverage: strict-mode rejection, `mock --list`, `mock -e`, Spring CGLIB mocking,
 `springboot --proxy-http` injection & re-injection, AES proxy, jar merge / version checks, ObjectView Jacoco filter.
 
 The integration tests are not stubs: they download the real `arthas-bin.zip`, merge the real `arthas-core.jar`,
-attach to a live JVM, and verify behaviour over real HTTP. Covered there: `-b`, `-a`, `-e`, `-j` with nested
+attach to a live JVM, and verify behaviour over real HTTP.
+
+CI mirrors this in two stages, and the integration stage runs against **the built jar itself**:
+
+1. `build`: `mvn clean package` (unit tests included) → uploads `arthas-plugin-*.jar` + sha256 as an artifact;
+2. `integration-test`: downloads that artifact into `arthas-plugin/target/`, compiles test sources, runs
+   `failsafe:integration-test`, then parses `failsafe-reports` and fails unless there are **≥ 11 test cases,
+   0 failures, 0 skipped**; reports are uploaded as an artifact;
+3. `release` only runs when both jobs succeed. Covered there: `-b`, `-a`, `-e`, `-j` with nested
 generics, `@type` polymorphism, argument rewriting with `#this.skip=false`, `--list` / `--clear` / `--clear-all`,
 `--regex`, `-v`, strict-mode rejection, `springboot --proxy-http` (default and custom route, re-injection),
 `--encrypt` AES round-trip, and jar merge / version validation.

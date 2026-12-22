@@ -37,6 +37,7 @@ jobs:
       release_tag: ${{ steps.release_meta.outputs.release_tag }}
       release_name: ${{ steps.release_meta.outputs.release_name }}
       should_release: ${{ steps.release_meta.outputs.should_release }}
+      maven_revision: ${{ steps.release_meta.outputs.maven_revision }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,8 +98,14 @@ jobs:
           echo "release_name=$release_name" >> "$GITHUB_OUTPUT"
           echo "maven_revision=$maven_revision" >> "$GITHUB_OUTPUT"
 
-      - name: Verify Project with Maven
-        run: mvn -B -ntp -Drevision="${{ steps.release_meta.outputs.maven_revision }}" -pl arthas-plugin clean verify
+      - name: Build plugin artifact and run unit tests
+        run: mvn -B -ntp -Drevision="${{ steps.release_meta.outputs.maven_revision }}" -pl arthas-plugin clean package
+
+      - name: Show built artifact
+        shell: bash
+        run: |
+          ls -l arthas-plugin/target/arthas-plugin-*.jar
+          unzip -l arthas-plugin/target/arthas-plugin-*.jar | grep -m5 "io/github/ly1806620741"
 
       - name: Generate SHA256 checksum files
         shell: bash
@@ -119,9 +126,95 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: arthas-plugin/target/surefire-reports/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # 用"构建产物"在真实环境回归：下载 artifact → 放进 arthas 目录增强 arthas-core.jar →
+  # attach 到真实 JVM → 通过真实 HTTP 请求断言 mock / springboot 的行为。
+  integration-test:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up latest JDK (JDK 21)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Download built plugin artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: arthas-plugin-release-assets
+          path: downloaded-artifact
+
+      - name: Use the downloaded artifact as the test target
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p arthas-plugin/target
+          cp downloaded-artifact/arthas-plugin-*.jar arthas-plugin/target/
+          cd arthas-plugin/target
+          sha256sum -c arthas-plugin-*.jar.sha256
+          ls -l arthas-plugin-*.jar
+
+      - name: Compile integration test sources
+        run: mvn -B -ntp -Drevision="${{ needs.build.outputs.maven_revision }}" -pl arthas-plugin test-compile
+
+      - name: Run artifact-level integration tests (real Arthas attach)
+        run: mvn -B -ntp -Drevision="${{ needs.build.outputs.maven_revision }}" -pl arthas-plugin failsafe:integration-test failsafe:verify
+
+      - name: Verify integration tests really executed
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+
+          reports = sorted(glob.glob('arthas-plugin/target/failsafe-reports/TEST-*.xml'))
+          if not reports:
+              print('::error::没有找到 failsafe 报告，集成测试没有执行')
+              sys.exit(1)
+
+          total = failures = errors = skipped = 0
+          for report in reports:
+              suite = ET.parse(report).getroot()
+              total += int(suite.get('tests', 0))
+              failures += int(suite.get('failures', 0))
+              errors += int(suite.get('errors', 0))
+              skipped += int(suite.get('skipped', 0))
+              for case in suite.findall('testcase'):
+                  print(f"  {case.get('classname')}#{case.get('name')} ({case.get('time')}s)")
+
+          expected_min = 11
+          print(f"\n集成测试汇总: tests={total} failures={failures} errors={errors} skipped={skipped} (要求 >= {expected_min})")
+          if total < expected_min or failures or errors or skipped:
+              print('::error::集成测试数量不足或存在失败/跳过，制品未通过真实回归')
+              sys.exit(1)
+          PY
+
+      - name: Upload integration test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failsafe-reports
+          path: arthas-plugin/target/failsafe-reports/
+          if-no-files-found: warn
+          retention-days: 14
+
   release:
     if: ${{ needs.build.outputs.should_release == 'true' }}
-    needs: build
+    needs: [ build, integration-test ]
     runs-on: ubuntu-latest
     permissions:
       contents: write
