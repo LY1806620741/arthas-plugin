@@ -38,6 +38,7 @@ jobs:
       release_name: ${{ steps.release_meta.outputs.release_name }}
       should_release: ${{ steps.release_meta.outputs.should_release }}
       maven_revision: ${{ steps.release_meta.outputs.maven_revision }}
+      jar_sha256: ${{ steps.checksum.outputs.jar_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -108,12 +109,14 @@ jobs:
           unzip -l arthas-plugin/target/arthas-plugin-*.jar | grep -m5 "io/github/ly1806620741"
 
       - name: Generate SHA256 checksum files
+        id: checksum
         shell: bash
         run: |
           cd arthas-plugin/target
           shopt -s nullglob
           for file in arthas-plugin-*.jar; do
             sha256sum "$file" > "$file.sha256"
+            echo "jar_sha256=$(sha256sum "$file" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
           done
 
       - name: Upload Build Artifact
@@ -164,9 +167,11 @@ jobs:
           set -euo pipefail
           mkdir -p arthas-plugin/target
           cp downloaded-artifact/arthas-plugin-*.jar arthas-plugin/target/
-          cd arthas-plugin/target
-          sha256sum -c arthas-plugin-*.jar.sha256
-          ls -l arthas-plugin-*.jar
+          actual="$(sha256sum arthas-plugin/target/arthas-plugin-*.jar | awk '{print $1}')"
+          echo "artifact sha256 (build job): ${{ needs.build.outputs.jar_sha256 }}"
+          echo "artifact sha256 (this job) : $actual"
+          test "$actual" = "${{ needs.build.outputs.jar_sha256 }}"
+          ls -l arthas-plugin/target/arthas-plugin-*.jar
 
       - name: Compile integration test sources
         run: mvn -B -ntp -Drevision="${{ needs.build.outputs.maven_revision }}" -pl arthas-plugin test-compile
