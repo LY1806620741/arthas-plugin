@@ -56,6 +56,7 @@
       <a href="#trace">--when + #trace</a>
       <a href="#springboot">springboot</a>
       <a href="#chain">chain</a>
+      <a href="#client">py client</a>
       <a href="zh.html">中文</a>
       <a href="https://github.com/LY1806620741/arthas-plugin">GitHub</a>
     </nav>
@@ -182,6 +183,45 @@ ts=2026-12-23 11:30:25.656; [cost=2.006726ms] result=@ArrayList[
     mock → HTTP request → <code>watch</code> sees <code>@String[mocked]</code> → <code>trace</code> sees the mock advice.
     Two enhancement paths (ASM retransform + Arthas advice) coexist instead of overwriting each other.
   </div>
+
+    <h2 id="client">Demo 5: a Python client installs mocks over HTTP</h2>
+  <p>
+    Demo 3 put the console on the application port, so a test script can just
+    <code>POST /arthas/api</code> instead of driving telnet. <code>tools/python-mock/arthas_http_client.py</code>
+    wraps that protocol; one case is three steps: install, hit the app, assert.
+  </p>
+  <pre><span class="p">$</span> cat case_demo.py
+from arthas_http_client import ArthasHttpClient
+
+client = ArthasHttpClient("http://127.0.0.1:$APP/arthas")
+client.strict_off()
+client.install_mock("demo.DemoApplication$OrderService", "load",
+                    after="#this.returnObj=null", when='#trace.startsWith("null-")')
+client.install_mock("demo.DemoApplication$OrderService", "load",
+                    exception='new java.lang.IllegalStateException("from-http-client")',
+                    when='#trace.startsWith("boom-")')
+print(client.list_mocks())
+
+<span class="p">$</span> curl -s -o /dev/null -w '%{http_code}\n' '127.0.0.1:$APP/order/7' -H 'X-Trace-Id: null-1'
+<span class="c">200</span>   <span class="o"># rule hit: the return value is wiped</span>
+<span class="p">$</span> curl -s '127.0.0.1:$APP/order/7' -H 'X-Trace-Id: other-1'
+<span class="c">{"id":7,"no":"REAL-7","amount":99.0}</span>
+<span class="p">$</span> curl -s -o /dev/null -w '%{http_code}\n' '127.0.0.1:$APP/order/7' -H 'X-Trace-Id: boom-1'
+<span class="c">500</span>   <span class="o"># app log carries java.lang.IllegalStateException: from-http-client</span>
+
+<span class="p">$</span> python3 tools/python-mock/demo_client_drives_mock.py
+[PASS] plain route /arthas/**  -&gt; Route injected successfully: /arthas/** -&gt; 127.0.0.1:50149
+[PASS] mock --list returns 2 rules  -&gt; ...#load[rule 1/2] [when=#trace.startsWith("null-"), ...] | ...[rule 2/2] [...]
+[PASS] after clear, trace=null-1 returns the real value  -&gt; {"id":7,"no":"REAL-7","amount":99.0}
+[PASS] the response really is ciphertext  -&gt; Z2dvs8Z7iqtgO4QsP6zQN5vwxBQU4E3osIHAp8ckk5T...
+ALL CHECKS PASSED</pre>
+  <table>
+    <tr><th>Protocol detail</th><th>What it means</th></tr>
+    <tr><td>Request</td><td><code>POST &lt;app&gt;/arthas/api</code> with <code>{"action":"exec","command":"..."}</code></td></tr>
+    <tr><td>Success signal</td><td>response <code>state</code> is <code>SUCCEEDED</code>; text lives in <code>results[*].message</code></td></tr>
+    <tr><td>Sessions</td><td>every exec gets a fresh <code>sessionId</code>; rules live in the target JVM and still apply</td></tr>
+    <tr><td>Encrypted route</td><td><code>ArthasHttpClient(url, key=..., iv=...)</code>, AES/CBC/PKCS5Padding on the wire</td></tr>
+  </table>
 
   <h2 id="verified">How this is verified</h2>
   <p>

@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#requirements)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#requirements)
-[![Tests](https://img.shields.io/badge/tests-56%20unit%20%2B%2014%20integration%20%2B%2019%20py-brightgreen.svg)](#regression-tests)
+[![Tests](https://img.shields.io/badge/tests-56%20unit%20%2B%2014%20integration%20%2B%2033%20py-brightgreen.svg)](#regression-tests)
 [![中文](https://img.shields.io/badge/README-中文-red.svg)](README.zh-CN.md)
 
 An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](https://github.com/alibaba/arthas):
@@ -74,6 +74,7 @@ options strict false
 | Drop every mock | `mock --clear-all` |
 | Expose the Arthas console on the app port | `springboot --proxy-http --route /arthas/**` |
 | Withdraw injected routes | `springboot --remove-all` |
+| Drive mocks from a Python script and assert over HTTP | `python3 tools/python-mock/demo_client_drives_mock.py` |
 | The environment refuses attach / bytecode is off limits | [HTTP-level fallback](#when-the-jvm-cannot-be-instrumented) |
 
 To see the whole chain run before touching anything (it packages, unpacks Arthas, starts the app, attaches and verifies 7 steps):
@@ -332,6 +333,41 @@ springboot --remove-all                 # Removed 2 proxy route(s).
 - **Partial failure is reported, not hidden**: if a JVM has several Spring contexts and one of them conflicts,
   the command still injects the rest and appends the conflict message to the success line.
 
+### Python client: install mocks over HTTP
+
+Once `springboot --proxy-http --route /arthas/**` exposes the Arthas HTTP console on the application port, a test
+script never needs telnet: `POST /arthas/api` with `{"action":"exec","command":"..."}`, check `state`, and read the
+console text out of `results[*].message` (the whole `mock --list` table arrives as one message).
+`tools/python-mock/arthas_http_client.py` wraps that protocol:
+
+```python
+from arthas_http_client import ArthasHttpClient
+
+client = ArthasHttpClient("http://127.0.0.1:8080/arthas")   # route injected by springboot
+client.strict_off()
+client.install_mock("demo.DemoApplication$OrderService", "load",
+                    after="#this.returnObj=null",
+                    when='#trace.startsWith("null-")')
+print(client.list_mocks())        # rule lines with when / strict
+client.clear_all()                # drop the rules, behaviour is real again
+```
+
+A test case is three steps: install -> hit the application -> assert. Failures surface as `ArthasCommandError`
+carrying `state`, the raw JSON and the console's own wording, so nothing fails silently. The encrypted route is the
+same client with key/iv:
+
+```python
+enc = ArthasHttpClient("http://127.0.0.1:8080/diag", key="demo-key", iv="0123456789abcdef")
+enc.exec("mock --list")
+```
+
+The full flow (two trace-routed rules -> hit/miss assertions -> `--list` -> `--clear-all` -> encrypted console ->
+the client revoking its own routes):
+
+```bash
+python3 tools/python-mock/demo_client_drives_mock.py
+```
+
 One honest limitation: the bookkeeping map lives in the Arthas plugin classloader. If you `stop`/detach Arthas
 without `--remove`, the mapping stays in the application and a fresh Arthas session can no longer remove it
 (its own `--list` is empty). Either `--remove` before you quit, or restart the JVM.
@@ -427,11 +463,13 @@ mvn -pl arthas-plugin test      # unit tests
 mvn -pl arthas-plugin verify    # artifact-level integration tests (real arthas-bin, real attach, real HTTP)
 ```
 
-Current size: **56 unit tests + 14 integration tests + 19 Python contract tests**, all green.
+Current size: **56 unit tests + 14 integration tests + 33 Python contract tests**, all green.
 
 ```bash
-python3 tools/python-mock/test_mock_server.py -v      # JVM-free contract tests for the mock server
-python3 tools/python-mock/demo_springboot_proxy.py    # springboot inject -> python mock, 7-step e2e
+python3 tools/python-mock/test_mock_server.py -v          # 19 contract tests for the mock server
+python3 tools/python-mock/test_arthas_http_client.py -v   # 14 contract tests for the HTTP client
+python3 tools/python-mock/demo_client_drives_mock.py      # client: install mocks over HTTP, then assert
+python3 tools/python-mock/demo_springboot_proxy.py        # stand-in: inject route -> python mock, 7-step e2e
 ```
 
 The integration tests are not stubs. Each one downloads the real `arthas-bin.zip`, merges the real `arthas-core.jar`,
@@ -463,6 +501,7 @@ attaches to a live Spring Boot / plain Java process, then asserts on real HTTP r
 | `--encrypt` AES round-trip | ✓ | ✓ client decrypts the response |
 | jar merge / version validation | ✓ | ✓ real `arthas-bin.zip` |
 | Python mock routing rules (prefix / regex / header / default / `traceparent` / `${body}`) | - | - (19 stdlib contract tests) |
+| Python HTTP client installs `mock` rules and asserts per trace id | - | - (real console: install / list / clear-all / revoke) |
 | `springboot` inject (plain + `--encrypt`) -> python mock dispatch -> `--remove` withdraw | - | - (8-step e2e, real attach + real HTTP + real decryption) |
 
 GitHub Actions runs three layers, and **the integration stage uses the built jar itself**:
@@ -471,7 +510,7 @@ GitHub Actions runs three layers, and **the integration stage uses the built jar
 2. `integration-test`: downloads that artifact into `arthas-plugin/target/`, re-computes and compares the sha256,
    runs `test-compile` + `failsafe:integration-test`, then parses `failsafe-reports` and fails unless there are
    **≥ 14 test cases, 0 failures, 0 skipped**; reports are uploaded as an artifact;
-3. `python-mock`: reuses that jar artifact, runs the 19 contract tests plus the 8-step end-to-end
+3. `python-mock`: reuses that jar artifact, runs the 33 contract tests plus both end-to-end demos
    (real route injection, real per-trace-id case switching, real withdrawal);
 4. `release` runs only when every job above succeeds.
 

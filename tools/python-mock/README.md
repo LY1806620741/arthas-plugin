@@ -1,6 +1,55 @@
-# Python mock — an HTTP-level stand-in when the JVM cannot be instrumented
+# Python tooling — an HTTP client that drives `mock`, and an HTTP stand-in
 
 > 中文: [README.zh-CN.md](README.zh-CN.md)
+
+Two independent roles, one folder:
+
+| Role | When | Entry point |
+| --- | --- | --- |
+| **Client (primary)** | You want tests to install `mock` rules over HTTP and assert against the app — no telnet, no CLI scripting | `arthas_http_client.py` / `demo_client_drives_mock.py` |
+| **Stand-in** | Bytecode instrumentation is impossible in that environment, so the fake data moves up from *method* to *HTTP* | `mock_server.py` / `demo_springboot_proxy.py` |
+
+## Role 1: client — install mocks over HTTP
+
+`springboot --proxy-http --route /arthas/**` maps the Arthas HTTP console onto the application port, so a test can
+talk to Arthas with the same base URL it already uses for the app:
+
+```text
+POST http://127.0.0.1:8080/arthas/api
+{"action":"exec","command":"mock --list"}
+-> {"body":{"jobStatus":"TERMINATED","results":[{"message":"No active mocks."}]},"state":"SUCCEEDED"}
+```
+
+`state == "SUCCEEDED"` is the success signal, `results[*].message` is the console text, and every `exec` gets a fresh
+`sessionId` (the client can pin one with `session_id=`, but `mock` rules live in the target JVM, so they survive
+across sessions; `options strict` is a global option and must be sent once before installing OGNL mocks).
+
+```python
+from arthas_http_client import ArthasHttpClient
+
+client = ArthasHttpClient("http://127.0.0.1:8080/arthas")
+client.strict_off()
+client.install_mock("demo.DemoApplication$OrderService", "load",
+                    after="#this.returnObj=null", when='#trace.startsWith("null-")')
+assert client.list_mocks()                     # rule lines with when / strict
+client.clear_all()
+```
+
+| File | Purpose |
+| --- | --- |
+| `arthas_http_client.py` | The client: `exec` / `version` / `strict_off` / `install_mock` / `list_mocks` / `clear` / `clear_all` / `list_proxy_routes` / `remove_proxy_route`, optional AES on the wire |
+| `demo_client_drives_mock.py` | End-to-end: attach + inject plain and encrypted console routes, install two trace-routed rules over HTTP, assert hit/miss/exception, `--list`, `--clear-all`, encrypted console, revoke routes through the client, `stop` |
+| `test_arthas_http_client.py` | 14 contract tests against a fake console — request envelope, session pinning, message joining, `FAILED` state, HTTP 502, generated command strings, encryption round trip |
+
+Encrypted route (`/diag/** --encrypt`): same client, pass the key, everything on the wire is
+`AES/CBC/PKCS5Padding` ciphertext in Base64 — see [Encryption](#optional-encryption).
+
+```bash
+python3 tools/python-mock/test_arthas_http_client.py -v
+python3 tools/python-mock/demo_client_drives_mock.py      # needs maven + a JDK on PATH
+```
+
+## Role 2: stand-in — mock at the HTTP boundary
 
 The `mock` command rewrites bytecode, so it needs a working attach + retransform path. When that path is unavailable in a test environment (no attach permission inside the container, `-XX:+DisableAttachMechanism`, a native image, or a target that retransform simply cannot touch — `final` methods, inlined code, constructors, interface defaults), this folder offers a dependency-free fallback: move the fake data one level up, from *method* to *HTTP*.
 
@@ -15,6 +64,7 @@ Standard library only — nothing to `pip install`.
 | `demo_springboot_proxy.py` | End-to-end demo: start the demo app, start the mock, inject `/ext/**` with `springboot --proxy-http`, verify per trace id, withdraw with `--remove`, `stop` |
 | `aes.py` | Pure-stdlib AES-128-CBC (PKCS#5 + Base64) matching the plugin's `--encrypt` wire format, with FIPS-197 / NIST self-checks |
 | `test_mock_server.py` | 19 standard-library contract tests that never touch a JVM — the part of the regression you keep when instrumentation is impossible |
+| `harness.py` | Shared plumbing for both demos: build helpers, HTTP helpers, `App` / `Mock` wrappers, `arthas()` runner |
 
 ## Run the server on its own
 

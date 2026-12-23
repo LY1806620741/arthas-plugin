@@ -55,6 +55,7 @@
       <a href="#trace">--when + #trace</a>
       <a href="#springboot">springboot</a>
       <a href="#chain">串联</a>
+      <a href="#client">py 客户端</a>
       <a href="index.html">English</a>
       <a href="https://github.com/LY1806620741/arthas-plugin">GitHub</a>
     </nav>
@@ -178,6 +179,44 @@ ts=2026-12-23 11:30:25.656; [cost=2.006726ms] result=@ArrayList[
     mock → HTTP 请求 → <code>watch</code> 看到 <code>@String[mocked]</code> → <code>trace</code> 看到 mock advice。
     两套增强（ASM retransform 与 Arthas 原生 advice）共存，不会互相覆盖。
   </div>
+
+    <h2 id="client">演示五：Python 客户端用 HTTP 下发 mock</h2>
+  <p>
+    演示三把控制台映射到了应用端口；测试脚本因此可以直接 <code>POST /arthas/api</code> 下发命令，不必连 telnet。
+    <code>tools/python-mock/arthas_http_client.py</code> 就是这个协议的封装，一条用例三步：装规则 → 打应用 → 断言。
+  </p>
+  <pre><span class="p">$</span> cat case_demo.py
+from arthas_http_client import ArthasHttpClient
+
+client = ArthasHttpClient("http://127.0.0.1:$APP/arthas")
+client.strict_off()
+client.install_mock("demo.DemoApplication$OrderService", "load",
+                    after="#this.returnObj=null", when='#trace.startsWith("null-")')
+client.install_mock("demo.DemoApplication$OrderService", "load",
+                    exception='new java.lang.IllegalStateException("from-http-client")',
+                    when='#trace.startsWith("boom-")')
+print(client.list_mocks())
+
+<span class="p">$</span> curl -s -o /dev/null -w '%{http_code}\n' '127.0.0.1:$APP/order/7' -H 'X-Trace-Id: null-1'
+<span class="c">200</span>   <span class="o"># 命中规则：返回值被清空</span>
+<span class="p">$</span> curl -s '127.0.0.1:$APP/order/7' -H 'X-Trace-Id: other-1'
+<span class="c">{"id":7,"no":"REAL-7","amount":99.0}</span>
+<span class="p">$</span> curl -s -o /dev/null -w '%{http_code}\n' '127.0.0.1:$APP/order/7' -H 'X-Trace-Id: boom-1'
+<span class="c">500</span>   <span class="o"># 应用日志里是 java.lang.IllegalStateException: from-http-client</span>
+
+<span class="p">$</span> python3 tools/python-mock/demo_client_drives_mock.py
+[PASS] 明文路由 /arthas/**  -&gt; Route injected successfully: /arthas/** -&gt; 127.0.0.1:50149
+[PASS] mock --list 返回 2 条规则  -&gt; ...#load[rule 1/2] [when=#trace.startsWith("null-"), ...] | ...[rule 2/2] [...]
+[PASS] 清空后 trace=null-1 返回真实值  -&gt; {"id":7,"no":"REAL-7","amount":99.0}
+[PASS] 响应确实是密文（不是明文 JSON）  -&gt; Z2dvs8Z7iqtgO4QsP6zQN5vwxBQU4E3osIHAp8ckk5T...
+ALL CHECKS PASSED</pre>
+  <table>
+    <tr><th>握手细节</th><th>说明</th></tr>
+    <tr><td>请求</td><td><code>POST &lt;app&gt;/arthas/api</code>，body <code>{"action":"exec","command":"..."}</code></td></tr>
+    <tr><td>成功信号</td><td>响应 <code>state</code> 为 <code>SUCCEEDED</code>；文本在 <code>results[*].message</code></td></tr>
+    <tr><td>会话</td><td>每次 exec 都是新 <code>sessionId</code>；规则存在目标 JVM，跨会话仍生效</td></tr>
+    <tr><td>加密通道</td><td><code>ArthasHttpClient(url, key=..., iv=...)</code>，线上为 AES/CBC/PKCS5Padding 密文</td></tr>
+  </table>
 
   <h2 id="verified">这些结论怎么被验证的</h2>
   <p>

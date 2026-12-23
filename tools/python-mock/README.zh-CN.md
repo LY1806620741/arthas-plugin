@@ -1,6 +1,55 @@
-# Python mock：JVM 增强不可用时的 HTTP 层兜底
+# Python 工具：用 HTTP 客户端下发 `mock`，以及 JVM 改不动时的 HTTP 替身
 
 > English: [README.md](README.md)
+
+同一个目录，两个互不依赖的角色：
+
+| 角色 | 什么时候用 | 入口 |
+| --- | --- | --- |
+| **客户端（主用）** | 想让测试脚本通过 HTTP 下发 `mock` 规则、再断言应用行为——不用 telnet，不用脚本化 CLI | `arthas_http_client.py` / `demo_client_drives_mock.py` |
+| **替身** | 那个环境根本改不了字节码，只能把造假数据从「方法」上移到「HTTP」 | `mock_server.py` / `demo_springboot_proxy.py` |
+
+## 角色一：客户端——通过 HTTP 下发 mock
+
+`springboot --proxy-http --route /arthas/**` 把 Arthas 的 HTTP 控制台映射到应用端口，于是测试脚本用一个 base URL
+就能同时访问应用和 Arthas：
+
+```text
+POST http://127.0.0.1:8080/arthas/api
+{"action":"exec","command":"mock --list"}
+-> {"body":{"jobStatus":"TERMINATED","results":[{"message":"No active mocks."}]},"state":"SUCCEEDED"}
+```
+
+`state == "SUCCEEDED"` 是成功信号，`results[*].message` 是控制台原文，每次 `exec` 都会拿到新的 `sessionId`
+（客户端可用 `session_id=` 固定一个；不过 `mock` 规则存在目标 JVM 里，跨会话依然生效；`options strict` 是全局
+选项，装 OGNL 规则前要先发一次）。
+
+```python
+from arthas_http_client import ArthasHttpClient
+
+client = ArthasHttpClient("http://127.0.0.1:8080/arthas")
+client.strict_off()
+client.install_mock("demo.DemoApplication$OrderService", "load",
+                    after="#this.returnObj=null", when='#trace.startsWith("null-")')
+assert client.list_mocks()                     # 规则行，含 when / strict
+client.clear_all()
+```
+
+| 文件 | 作用 |
+| --- | --- |
+| `arthas_http_client.py` | 客户端本体：`exec` / `version` / `strict_off` / `install_mock` / `list_mocks` / `clear` / `clear_all` / `list_proxy_routes` / `remove_proxy_route`，支持线上加密 |
+| `demo_client_drives_mock.py` | 端到端：attach 并注入明文 + 密文两条控制台路由 → 通过 HTTP 装两条按 traceId 的规则 → 断言命中/不命中/异常 → `--list` → `--clear-all` → 走密文通道 → 由客户端自己撤销路由 → `stop` |
+| `test_arthas_http_client.py` | 契约测试 14 个（对着假控制台）：请求信封、固定 session、多段 message 拼接、`FAILED` 状态、HTTP 502、生成的命令串、加密往返 |
+
+加密通道（`/diag/** --encrypt`）用同一个客户端，传 key 即可，线上全部是 `AES/CBC/PKCS5Padding` 的 Base64 密文，
+详见[可选加密](#可选加密-encrypt)。
+
+```bash
+python3 tools/python-mock/test_arthas_http_client.py -v
+python3 tools/python-mock/demo_client_drives_mock.py      # 需要 PATH 里有 maven 和 JDK
+```
+
+## 角色二：替身——在 HTTP 边界造假
 
 `mock` 命令靠**改字节码**生效，所以它必须有一条能用的 attach + retransform 通道。当这条通道在测试环境里不可用时（容器没有 attach 权限、`-XX:+DisableAttachMechanism`、native image、目标方法 `final`/被内联/构造器/接口 default 改不动），本目录提供一个**零依赖**的替身：把造假数据的位置从「方法」上移一层，挪到「HTTP」。
 
@@ -15,6 +64,7 @@
 | `demo_springboot_proxy.py` | 端到端演示：起演示应用 → 起 mock → `springboot --proxy-http` 注入 `/ext/**` → 按 trace 验证 → `--remove` 撤离 → `stop` |
 | `aes.py` | 纯标准库 AES-128-CBC（PKCS#5 + Base64），对齐插件 `--encrypt` 的线格式，自带 FIPS-197 / NIST 向量自检 |
 | `test_mock_server.py` | 契约测试（19 个用例，纯 Python，不碰 JVM）——JVM 完全不可用时，这是你还能留住的那部分回归 |
+| `harness.py` | 两个演示共用的底座：构建、HTTP 请求、`App` / `Mock` 封装、`arthas()` 执行器 |
 
 ## 用法一：独立跑 mock 服务
 

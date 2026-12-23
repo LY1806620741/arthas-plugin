@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#环境要求)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#环境要求)
-[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90%20%2B%2019%20py-brightgreen.svg)](#回归测试)
+[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90%20%2B%2033%20py-brightgreen.svg)](#回归测试)
 [![English](https://img.shields.io/badge/README-English-blue.svg)](README.md)
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
@@ -74,6 +74,7 @@ options strict false
 | 撤销全部 mock | `mock --clear-all` |
 | 把 Arthas 控制台从应用端口暴露出去 | `springboot --proxy-http --route /arthas/**` |
 | 撤销注入的路由 | `springboot --remove-all` |
+| 用 Python 脚本下发 mock 并回归 | `python3 tools/python-mock/demo_client_drives_mock.py` |
 | 环境不让 attach / 改不动字节码 | 看 [HTTP 层临时方案](#jvm-增强不可用时http-层临时方案) |
 
 想先看一遍真实链路再动手，可以直接跑现成的演示（会自己打包、解压 Arthas、起应用、attach、验证 7 步）：
@@ -329,6 +330,39 @@ springboot --remove-all                 # Removed 2 proxy route(s).
   这个前置检查就是为了堵住这个坑。）
 - **部分失败会明说**：一个 JVM 里有多个 Spring 上下文时，若其中一个冲突，其余仍会注入，并把这句冲突信息附在成功行后面。
 
+### Python 客户端：用 HTTP 下发 mock 并回归
+
+`springboot --proxy-http --route /arthas/**` 把 Arthas 的 HTTP 控制台接到应用端口后，测试脚本就不需要 telnet 了：
+`POST /arthas/api`，body 是 `{"action":"exec","command":"..."}`，响应里的 `state` 是成功信号，`results[*].message`
+就是控制台里看到的文本（`mock --list` 的整张表都在一条 message 里）。仓库里的 `tools/python-mock/arthas_http_client.py`
+把这个协议包了一层：
+
+```python
+from arthas_http_client import ArthasHttpClient
+
+client = ArthasHttpClient("http://127.0.0.1:8080/arthas")   # 路由已由 springboot 注入
+client.strict_off()
+client.install_mock("demo.DemoApplication$OrderService", "load",
+                    after="#this.returnObj=null",
+                    when='#trace.startsWith("null-")')
+print(client.list_mocks())        # -> 规则行，含 when / strict
+client.clear_all()                # 用完清掉，行为回到真实逻辑
+```
+
+写用例时就是"下发 → 请求应用 → 断言"三步，失败信息直接来自 `CommandResult`（`state`、原始 JSON、行文本）。
+密文通道一样用，把 key/iv 传进去即可；`ArthasCommandError` 会带出控制台的原话，不会静默失败：
+
+```python
+enc = ArthasHttpClient("http://127.0.0.1:8080/diag", key="demo-key", iv="0123456789abcdef")
+enc.exec("mock --list")
+```
+
+完整流程（下发两条按 traceId 分流的规则 → 断言命中/不命中 → `--list` → `--clear-all` → 密文通道 → 客户端自己撤销路由）：
+
+```bash
+python3 tools/python-mock/demo_client_drives_mock.py
+```
+
 一个必须说明的边界：路由台账保存在 Arthas 插件自己的 ClassLoader 里。如果没执行 `--remove` 就 `stop`/断开 Arthas，
 映射仍留在应用里，而新起的 Arthas 会话台账是空的，也就无法再撤掉它——退出前先 `--remove`，或者重启 JVM。
 
@@ -415,11 +449,13 @@ mvn -pl arthas-plugin test      # 单测
 mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、真实 attach、真实 HTTP）
 ```
 
-当前规模：**56 个单测 + 14 个集成测试 + 19 个 Python 契约测试**，全部通过。
+当前规模：**56 个单测 + 14 个集成测试 + 33 个 Python 契约测试**，全部通过。
 
 ```bash
-python3 tools/python-mock/test_mock_server.py -v      # 不依赖 JVM 的 mock 契约测试
-python3 tools/python-mock/demo_springboot_proxy.py    # springboot 注入 -> python mock 端到端 7 步
+python3 tools/python-mock/test_mock_server.py -v          # mock 替身 19 个契约测试
+python3 tools/python-mock/test_arthas_http_client.py -v   # HTTP 客户端 14 个契约测试
+python3 tools/python-mock/demo_client_drives_mock.py      # 客户端：HTTP 下发 mock + 断言（真实 attach）
+python3 tools/python-mock/demo_springboot_proxy.py        # 替身：注入路由 -> python mock 端到端
 ```
 
 集成测试不是打桩：每个用例都会真的下载官方 `arthas-bin.zip`、真实合并 `arthas-core.jar`、真实 attach 到
@@ -452,6 +488,7 @@ python3 tools/python-mock/demo_springboot_proxy.py    # springboot 注入 -> pyt
 | jar 合并 / 版本校验 | ✓ | ✓ 真实 `arthas-bin.zip` |
 | Python mock 分流规则（前缀/正则/header/兜底/`traceparent`/`${body}`） | - | -（19 个纯 Python 契约测试） |
 | `springboot` 注入（明文 + `--encrypt`）-> python mock 派发 -> `--remove` 撤离 | - | -（8 步端到端，真实 attach + 真实 HTTP + 真实解密） |
+| Python 客户端经 HTTP 下发 `mock` 并按 traceId 回归 | - | -（真实控制台：install / list / clear-all / 撤销路由） |
 
 GitHub Actions 分三层跑，且**集成测试与 python mock 回归用的都是构建出来的 jar 制品本身**：
 
@@ -459,7 +496,7 @@ GitHub Actions 分三层跑，且**集成测试与 python mock 回归用的都�
 2. `integration-test` job：下载上一步的 jar → 放进 `arthas-plugin/target/` → 重算并比对 sha256 →
    `test-compile` + `failsafe:integration-test`（真实增强 `arthas-core.jar`、真实 attach、真实 HTTP 断言）→
    解析 `failsafe-reports` 并**强制校验至少 14 个用例、0 失败 0 跳过**，报告作为 artifact 上传；
-3. `python-mock` job：拿上一步的 jar 制品，跑 19 个契约测试 + 8 步端到端（真实注入路由、真实按 traceId 切 case、真实撤离）；
+3. `python-mock` job：拿上一步的 jar 制品，跑 33 个契约测试 + 两个端到端（客户端下发 / 替身派发）（真实注入路由、真实按 traceId 切 case、真实撤离）；
 4. `release` job 依赖以上 job 全部成功才会发布。
 
 ## 排错表
