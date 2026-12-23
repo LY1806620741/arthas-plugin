@@ -4,3 +4,4 @@ arthas-plugin/target
 arthas-plugin/.arthas
 arthas-plugin/.arthas-source
 arthas-output
+.cache

@@ -217,9 +217,58 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # 当 JVM 无法增强（sandbox / attach 不可用）时的兜底链路：
+  # 用 python mock 站在 HTTP 边界上，靠 springboot --proxy-http 注入路由，验证按 traceId 切 case 与干净撤离。
+  python-mock:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Spring Boot 2.7 demo runtime)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Download built plugin artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: arthas-plugin-release-assets
+          path: downloaded-artifact
+
+      - name: Contract tests for the python mock (no JVM involved)
+        run: python3 tools/python-mock/test_mock_server.py -v
+
+      - name: Build the demo Spring Boot app
+        run: mvn -B -ntp -DskipTests -f demo/springboot-demo/pom.xml package
+
+      - name: End-to-end: springboot route -> python mock (real attach)
+        shell: bash
+        run: |
+          jar="$(ls downloaded-artifact/arthas-plugin-*.jar | head -1)"
+          python3 tools/python-mock/demo_springboot_proxy.py --plugin-jar "$jar" 2>&1 | tee python-mock-e2e.log
+
+      - name: Upload python mock logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-mock-logs
+          path: |
+            python-mock-e2e.log
+            .cache/python-mock-demo/*.log
+          if-no-files-found: warn
+          retention-days: 14
+
   release:
     if: ${{ needs.build.outputs.should_release == 'true' }}
-    needs: [ build, integration-test ]
+    needs: [ build, integration-test, python-mock ]
     runs-on: ubuntu-latest
     permissions:
       contents: write

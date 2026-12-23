@@ -1,0 +1,85 @@
+{
+  "_comment": [
+    "Cases are evaluated in order, the first match wins.",
+    "A request that matches nothing gets the 'default' response, so an unexpected",
+    "call shows up loudly instead of silently returning fake success.",
+    "Placeholders ${traceId} ${path} ${method} ${query} are expanded on the way out."
+  ],
+  "cases": [
+    {
+      "name": "demo-order-ok",
+      "when": {
+        "path_regex": "^/order/\\d+$",
+        "methods": ["GET"],
+        "trace_prefix": "demo-"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": 7,
+          "no": "MOCK-${traceId}",
+          "amount": 0.01,
+          "source": "python-mock"
+        }
+      }
+    },
+    {
+      "name": "regression-downstream-503",
+      "when": {
+        "trace_prefix": "regression-"
+      },
+      "response": {
+        "status": 503,
+        "json": {
+          "code": "DOWNSTREAM_UNAVAILABLE",
+          "traceId": "${traceId}",
+          "path": "${path}"
+        }
+      }
+    },
+    {
+      "name": "slow-downstream",
+      "when": {
+        "path_regex": "^/order/\\d+$",
+        "trace_regex": "^slow-"
+      },
+      "response": {
+        "status": 200,
+        "delay_ms": 800,
+        "json": {
+          "id": 7,
+          "no": "SLOW-${traceId}",
+          "amount": 1.0,
+          "source": "python-mock"
+        }
+      }
+    },
+    {
+      "name": "case-header-forced-failure",
+      "when": {
+        "headers": {
+          "X-Case": "fail"
+        }
+      },
+      "response": {
+        "status": 500,
+        "json": {
+          "code": "FORCED_FAILURE",
+          "traceId": "${traceId}"
+        }
+      }
+    }
+  ],
+  "default": {
+    "name": "no-case-matched",
+    "response": {
+      "status": 404,
+      "json": {
+        "code": "PY_MOCK_NO_CASE",
+        "method": "${method}",
+        "path": "${path}",
+        "traceId": "${traceId}"
+      }
+    }
+  }
+}

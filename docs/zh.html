@@ -181,7 +181,7 @@ ts=2026-12-23 11:30:25.656; [cost=2.006726ms] result=@ArrayList[
 
   <h2 id="verified">这些结论怎么被验证的</h2>
   <p>
-    <strong>56 个单测 + 14 个集成测试。</strong>集成测试不是打桩：CI 下载构建出的 <code>arthas-plugin-*.jar</code>、校验 sha256、
+    <strong>56 个单测 + 14 个集成测试 + 11 个 Python 契约测试。</strong>集成测试不是打桩：CI 下载构建出的 <code>arthas-plugin-*.jar</code>、校验 sha256、
     解压真实 <code>arthas-bin.zip</code>、合并 <code>arthas-core.jar</code>、attach 到真实 Spring Boot 进程，再用真实 HTTP
     响应和命令输出做断言；用例数少于 14 或有跳过直接失败。
   </p>
@@ -194,7 +194,30 @@ ts=2026-12-23 11:30:25.656; [cost=2.006726ms] result=@ArrayList[
     <tr><td><code>springboot --list</code> / <code>--remove</code></td><td>✓ 撤销后 404</td></tr>
     <tr><td>与应用既有映射冲突</td><td>✓ 拒绝注册，应用 handler 正常</td></tr>
     <tr><td>mock + <code>watch</code> + <code>trace</code> 串联</td><td>✓ 看到 mock 值与 advice</td></tr>
+    <tr><td><code>springboot</code> 注入 → Python mock 派发</td><td>✓ 按 traceId 切 case，<code>--remove</code> 后 404</td></tr>
   </table>
+
+  <h2 id="fallback">环境不让改字节码怎么办</h2>
+  <p>
+    <code>mock</code> 依赖 attach + retransform。容器没有 ptrace 权限、JVM 加了
+    <code>-XX:+DisableAttachMechanism</code>、跑的是 native image，或者目标方法 <code>final</code> / 被内联改不动时，
+    可以把造假位置上移一层到 HTTP：仓库里的 <code>tools/python-mock</code> 是一个只用 Python 标准库的 mock 服务。
+  </p>
+  <pre>python3 tools/python-mock/mock_server.py --port 19090
+
+<span class="o"># 应用不动，把 /ext/** 转给它（前缀会被剥掉：/ext/order/7 → /order/7）</span>
+java -jar arthas-boot.jar -c 'springboot --proxy-http --route /ext/** --target-port 19090'
+
+<span class="o"># 同一个接口，traceId 决定命中哪条 case</span>
+curl -s '127.0.0.1:8080/ext/order/7' -H 'X-Trace-Id: demo-1'
+<span class="c">{"id": 7, "no": "MOCK-demo-1", "amount": 0.01, "source": "python-mock"}</span>
+curl -s -o /dev/null -w '%{http_code}\n' '127.0.0.1:8080/ext/order/7' -H 'X-Trace-Id: regression-abc'
+<span class="c">503</span></pre>
+  <p>
+    没命中任何 case 时返回 404 兜底，避免"意外调用被静默假装成功"。完整用法见
+    <a href="https://github.com/LY1806620741/arthas-plugin/blob/master/tools/python-mock/README.zh-CN.md">tools/python-mock</a>，
+    端到端 7 步演示：<code>python3 tools/python-mock/demo_springboot_proxy.py</code>。
+  </p>
 
   <h2 id="run-demo">本地跑演示应用</h2>
   <pre>git clone https://github.com/LY1806620741/arthas-plugin.git

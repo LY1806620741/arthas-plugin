@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#环境要求)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#环境要求)
-[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90-brightgreen.svg)](#回归测试)
+[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90%20%2B%2011%20py-brightgreen.svg)](#回归测试)
 [![English](https://img.shields.io/badge/README-English-blue.svg)](README.md)
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
@@ -24,6 +24,7 @@
 - [mock：给方法造假数据](#mock给方法造假数据)
 - [按 case 分流：`--when` + `#trace`](#按-case-分流when--trace)
 - [springboot：把控制台代理出来](#springboot把控制台代理出来)
+- [JVM 增强不可用时：HTTP 层临时方案](#jvm-增强不可用时http-层临时方案)
 - [回归测试](#回归测试)
 - [排错表](#排错表)
 - [常见问题](#常见问题)
@@ -60,6 +61,25 @@ plugin_version 0.0.1-SNAPSHOT (2026-12-22 12:54:00 +08:00)
 
 ```text
 options strict false
+```
+
+### 只想快点用：按目标选命令
+
+| 你想做的事 | 一条命令 |
+| --- | --- |
+| 不改代码就让某个方法返回假数据 | `mock com.demo.OrderService load -b '#this.returnObj=@{...}'` |
+| 同一个方法，不同 case 返回不同结果 | `mock ... --when '#trace.startsWith("aaaa")' -b '...'` |
+| 让某个方法抛异常，验证降级/重试 | `mock com.demo.OrderService load -e 'new java.lang.IllegalStateException("boom")'` |
+| 看清 traceId 到底藏在哪 | `v-trace --detect` |
+| 撤销全部 mock | `mock --clear-all` |
+| 把 Arthas 控制台从应用端口暴露出去 | `springboot --proxy-http --route /arthas/**` |
+| 撤销注入的路由 | `springboot --remove-all` |
+| 环境不让 attach / 改不动字节码 | 看 [HTTP 层临时方案](#jvm-增强不可用时http-层临时方案) |
+
+想先看一遍真实链路再动手，可以直接跑现成的演示（会自己打包、解压 Arthas、起应用、attach、验证 7 步）：
+
+```bash
+python3 tools/python-mock/demo_springboot_proxy.py
 ```
 
 ## mock：给方法造假数据
@@ -331,6 +351,60 @@ def dec(data: bytes) -> bytes:
 已知边界：只支持 Spring MVC（不支持 WebFlux）；转发是整包缓冲（非流式）；对称加密适合内部工具，
 不适合当公网网关；如果插件台账丢失（没 `--remove` 就断开 Arthas），残留映射只能靠重启 JVM 清除。
 
+## JVM 增强不可用时：HTTP 层临时方案
+
+`mock` 靠**改字节码**生效，前提是有可用的 attach + retransform 通道。测试环境里这条通道会以几种方式断掉，先按症状对号入座：
+
+| 症状 | 典型原因 | 还能用什么 |
+| --- | --- | --- |
+| `AttachNotSupportedException` / `No such process` | 容器缺 `perf_event_paranoid` / ptrace 权限，或不同用户、不同 PID namespace | 只能用下面的 HTTP 层方案（完全不需要 Arthas） |
+| `-XX:+DisableAttachMechanism` | JVM 启动参数禁用了 attach | 同上 |
+| native image / GraalVM（没有 JVM 字节码） | 根本不是 HotSpot | 同上 |
+| 能 attach，但 `mock` 装了规则返回值没变 | 目标 `final`、被 JIT 内联、构造器、接口 default、`static` 初始化 | 退到 HTTP 层（方案 B），或换一个可增强的方法 |
+| 能 attach，但只想替掉整个下游依赖 | 下游有几十个接口，一个个打桩不现实 | HTTP 层替身，一次替掉整条链路 |
+
+临时方案把造假位置从「方法」上移一层到「HTTP」，仓库里给了零依赖实现（只用 Python 标准库）：
+
+```bash
+# 1. 起 mock 服务（cases.json 决定命中哪条返回什么）
+python3 tools/python-mock/mock_server.py --port 19090
+
+# 2A. 方案 A：应用配置把下游地址指过去（不需要 Arthas）
+java -jar app.jar -Ddownstream.base-url=http://127.0.0.1:19090
+
+# 2B. 方案 B：应用不动，把某个前缀整体转给 mock（只需要 attach）
+#     /ext/order/7 -> mock 侧收到 /order/7（前缀被剥掉）
+java -jar arthas-boot.jar -c 'springboot --proxy-http --route /ext/** --target-port 19090'
+```
+
+case 写在 `cases.json` 里，按顺序匹配、第一条命中即返回，没命中走 `default`（默认 404，避免"意外调用被静默假装成功"）：
+
+```json
+{
+  "cases": [
+    {
+      "name": "demo-order-ok",
+      "when": { "path_regex": "^/order/\\d+$", "trace_prefix": "demo-" },
+      "response": { "status": 200, "json": { "no": "MOCK-${traceId}", "amount": 0.01 } }
+    }
+  ],
+  "default": { "name": "no-case-matched", "response": { "status": 404, "json": { "code": "PY_MOCK_NO_CASE" } } }
+}
+```
+
+真实效果（同一接口，靠 traceId 切 case）：
+
+```text
+GET /ext/order/7  X-Trace-Id: demo-1         -> 200 {"no": "MOCK-demo-1", "amount": 0.01, "source": "python-mock"}
+GET /ext/order/7  X-Trace-Id: regression-abc -> 503 {"code": "DOWNSTREAM_UNAVAILABLE", "traceId": "regression-abc"}
+GET /ext/order/7  （无 trace）                -> 404 {"code": "PY_MOCK_NO_CASE", "path": "/order/7"}
+GET /ext/anything X-Case: fail               -> 500 {"code": "FORCED_FAILURE"}
+```
+
+`when` 支持 `path_regex` / `methods` / `trace_prefix` / `trace_regex` / `headers`；traceId 默认取 `X-Trace-Id`，也认 W3C `traceparent` 和 B3 `X-B3-TraceId`。完整用法见 [`tools/python-mock/README.zh-CN.md`](tools/python-mock/README.zh-CN.md)。
+
+和 `mock` 的选择口径：**能改字节码就用 `mock`（更精确，能改私有/静态方法）；改不动、或者要替掉整个下游，就用 HTTP 替身**。两者可以同时用。
+
 ## 回归测试
 
 ```bash
@@ -338,7 +412,12 @@ mvn -pl arthas-plugin test      # 单测
 mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、真实 attach、真实 HTTP）
 ```
 
-当前规模：**56 个单测 + 14 个集成测试**，全部通过。
+当前规模：**56 个单测 + 14 个集成测试 + 11 个 Python 契约测试**，全部通过。
+
+```bash
+python3 tools/python-mock/test_mock_server.py -v      # 不依赖 JVM 的 mock 契约测试
+python3 tools/python-mock/demo_springboot_proxy.py    # springboot 注入 -> python mock 端到端 7 步
+```
 
 集成测试不是打桩：每个用例都会真的下载官方 `arthas-bin.zip`、真实合并 `arthas-core.jar`、真实 attach 到
 运行中的 Spring Boot / 普通 Java 进程，再用真实 HTTP 响应或命令输出做断言。
@@ -368,6 +447,8 @@ mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、�
 | 同一路由重复注入 | ✓ | ✓ 不报 `Ambiguous mapping`，转发仍可用 |
 | `--encrypt` AES 转发 | ✓ | ✓ 客户端解密响应 |
 | jar 合并 / 版本校验 | ✓ | ✓ 真实 `arthas-bin.zip` |
+| Python mock 分流规则（前缀/正则/header/兜底/`traceparent`） | - | -（11 个纯 Python 契约测试） |
+| `springboot` 注入 -> python mock 派发 -> `--remove` 撤离 | - | -（7 步端到端，真实 attach + 真实 HTTP） |
 
 GitHub Actions 也分两层跑，且**集成测试用的是构建出来的 jar 制品本身**：
 
@@ -375,7 +456,8 @@ GitHub Actions 也分两层跑，且**集成测试用的是构建出来的 jar �
 2. `integration-test` job：下载上一步的 jar → 放进 `arthas-plugin/target/` → 重算并比对 sha256 →
    `test-compile` + `failsafe:integration-test`（真实增强 `arthas-core.jar`、真实 attach、真实 HTTP 断言）→
    解析 `failsafe-reports` 并**强制校验至少 14 个用例、0 失败 0 跳过**，报告作为 artifact 上传；
-3. `release` job 依赖前两个 job 成功才会发布。
+3. `python-mock` job：拿上一步的 jar 制品，跑 11 个契约测试 + 7 步端到端（真实注入路由、真实按 traceId 切 case、真实撤离）；
+4. `release` job 依赖以上 job 全部成功才会发布。
 
 ## 排错表
 

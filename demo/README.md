@@ -19,3 +19,16 @@ curl -s localhost:8080/order/1 -H 'X-Trace-Id: aaaa-1'
 - `--when '#trace.startsWith("aaaa")'` → routing by the trace id put into MDC by `OrderController`
 
 `X-Trace-Id` is copied into SLF4J MDC under the key `traceId`, which is exactly what `v-trace` auto-detects.
+
+## Full chain without building anything by hand
+
+```bash
+python3 tools/python-mock/demo_springboot_proxy.py
+```
+
+That script packages the plugin and this app if needed, unpacks Arthas into `.cache/`, starts the app, starts the
+zero-dependency Python mock, injects `/ext/**` with `springboot --proxy-http`, verifies case switching per trace id,
+withdraws the route with `--remove` and stops Arthas — seven steps, all real HTTP.
+
+This is also the fallback path when the JVM cannot be instrumented at all: see
+[`tools/python-mock/README.md`](../tools/python-mock/README.md).

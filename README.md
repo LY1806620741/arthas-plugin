@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#requirements)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#requirements)
-[![Tests](https://img.shields.io/badge/tests-56%20unit%20%2B%2014%20integration-brightgreen.svg)](#regression-tests)
+[![Tests](https://img.shields.io/badge/tests-56%20unit%20%2B%2014%20integration%20%2B%2011%20py-brightgreen.svg)](#regression-tests)
 [![中文](https://img.shields.io/badge/README-中文-red.svg)](README.zh-CN.md)
 
 An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](https://github.com/alibaba/arthas):
@@ -24,6 +24,7 @@ The deliverable is a single jar, `arthas-plugin-0.0.1.jar`, which **patches the 
 - [mock: fake a method](#mock-fake-a-method)
 - [Per-case routing with `--when` and `#trace`](#per-case-routing-with---when-and-trace)
 - [springboot: proxy the console](#springboot-proxy-the-console)
+- [When the JVM cannot be instrumented](#when-the-jvm-cannot-be-instrumented)
 - [Regression tests](#regression-tests)
 - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
@@ -60,6 +61,25 @@ plugin_version 0.0.1-SNAPSHOT (2026-12-22 12:54:00 +08:00)
 
 ```text
 options strict false
+```
+
+### Pick a command by goal
+
+| What you want | One command |
+| --- | --- |
+| Return fake data from a method without touching code | `mock com.demo.OrderService load -b '#this.returnObj=@{...}'` |
+| One method, different results per case | `mock ... --when '#trace.startsWith("aaaa")' -b '...'` |
+| Make a method throw, to verify fallback/retry | `mock com.demo.OrderService load -e 'new java.lang.IllegalStateException("boom")'` |
+| Find out where the trace id actually lives | `v-trace --detect` |
+| Drop every mock | `mock --clear-all` |
+| Expose the Arthas console on the app port | `springboot --proxy-http --route /arthas/**` |
+| Withdraw injected routes | `springboot --remove-all` |
+| The environment refuses attach / bytecode is off limits | [HTTP-level fallback](#when-the-jvm-cannot-be-instrumented) |
+
+To see the whole chain run before touching anything (it packages, unpacks Arthas, starts the app, attaches and verifies 7 steps):
+
+```bash
+python3 tools/python-mock/demo_springboot_proxy.py
 ```
 
 ## mock: fake a method
@@ -336,6 +356,66 @@ Known limits: Spring MVC only (no WebFlux); buffered (non-streaming) proxying; s
 internal tooling rather than a public gateway; and if the plugin's bookkeeping is lost (Arthas detached without
 `--remove`), only a JVM restart clears the leftover mapping.
 
+## When the JVM cannot be instrumented
+
+`mock` works by rewriting bytecode, so it needs a usable attach + retransform path. In test environments that path
+breaks in a few recognisable ways — match your symptom first:
+
+| Symptom | Usual cause | What still works |
+| --- | --- | --- |
+| `AttachNotSupportedException` / `No such process` | container lacks `perf_event_paranoid` / ptrace rights, or a different user / PID namespace | the HTTP-level fallback below (no Arthas at all) |
+| `-XX:+DisableAttachMechanism` | attach disabled at JVM start | same |
+| native image / GraalVM | no JVM bytecode to rewrite | same |
+| attach works, but a `mock` rule has no effect | target is `final`, inlined by JIT, a constructor, an interface default, or `static` init | fall back to HTTP (mode B), or pick another method |
+| attach works, but you want to replace a whole downstream | dozens of downstream endpoints to stub one by one | one HTTP stand-in replaces the chain |
+
+The fallback moves the fake one level up, from *method* to *HTTP*. The repo ships a dependency-free implementation
+(standard library only):
+
+```bash
+# 1. start the mock server (cases.json decides what a hit returns)
+python3 tools/python-mock/mock_server.py --port 19090
+
+# 2A. mode A: point the app's downstream base-url at it (no Arthas needed)
+java -jar app.jar -Ddownstream.base-url=http://127.0.0.1:19090
+
+# 2B. mode B: leave the app alone, hand a prefix to the mock (attach only)
+#     /ext/order/7 lands on the mock as /order/7 (prefix stripped)
+java -jar arthas-boot.jar -c 'springboot --proxy-http --route /ext/** --target-port 19090'
+```
+
+Cases live in `cases.json`: matched in order, first hit wins, and anything unmatched returns `default`
+(a 404, so an unexpected call cannot silently look like success):
+
+```json
+{
+  "cases": [
+    {
+      "name": "demo-order-ok",
+      "when": { "path_regex": "^/order/\\d+$", "trace_prefix": "demo-" },
+      "response": { "status": 200, "json": { "no": "MOCK-${traceId}", "amount": 0.01 } }
+    }
+  ],
+  "default": { "name": "no-case-matched", "response": { "status": 404, "json": { "code": "PY_MOCK_NO_CASE" } } }
+}
+```
+
+Real behaviour, one endpoint, case switching by trace id:
+
+```text
+GET /ext/order/7  X-Trace-Id: demo-1         -> 200 {"no": "MOCK-demo-1", "amount": 0.01, "source": "python-mock"}
+GET /ext/order/7  X-Trace-Id: regression-abc -> 503 {"code": "DOWNSTREAM_UNAVAILABLE", "traceId": "regression-abc"}
+GET /ext/order/7  (no trace)                 -> 404 {"code": "PY_MOCK_NO_CASE", "path": "/order/7"}
+GET /ext/anything X-Case: fail               -> 500 {"code": "FORCED_FAILURE"}
+```
+
+`when` accepts `path_regex` / `methods` / `trace_prefix` / `trace_regex` / `headers`; the trace id comes from
+`X-Trace-Id` and also understands W3C `traceparent` and B3 `X-B3-TraceId`. Full details in
+[`tools/python-mock/README.md`](tools/python-mock/README.md).
+
+How to choose: **if bytecode can be rewritten, use `mock` (more precise — it can even fake private and static
+methods); if it cannot, or you want to replace an entire downstream, use the HTTP stand-in.** Both can run together.
+
 ## Regression tests
 
 ```bash
@@ -343,7 +423,12 @@ mvn -pl arthas-plugin test      # unit tests
 mvn -pl arthas-plugin verify    # artifact-level integration tests (real arthas-bin, real attach, real HTTP)
 ```
 
-Current size: **56 unit tests + 14 integration tests**, all green.
+Current size: **56 unit tests + 14 integration tests + 11 Python contract tests**, all green.
+
+```bash
+python3 tools/python-mock/test_mock_server.py -v      # JVM-free contract tests for the mock server
+python3 tools/python-mock/demo_springboot_proxy.py    # springboot inject -> python mock, 7-step e2e
+```
 
 The integration tests are not stubs. Each one downloads the real `arthas-bin.zip`, merges the real `arthas-core.jar`,
 attaches to a live Spring Boot / plain Java process, then asserts on real HTTP responses or command output.
@@ -373,14 +458,18 @@ attaches to a live Spring Boot / plain Java process, then asserts on real HTTP r
 | Same route re-injected | ✓ | ✓ no `Ambiguous mapping`, still forwarding |
 | `--encrypt` AES round-trip | ✓ | ✓ client decrypts the response |
 | jar merge / version validation | ✓ | ✓ real `arthas-bin.zip` |
+| Python mock routing rules (prefix / regex / header / default / `traceparent`) | - | - (11 stdlib contract tests) |
+| `springboot` inject -> python mock dispatch -> `--remove` withdraw | - | - (7-step e2e, real attach + real HTTP) |
 
-GitHub Actions runs the same two layers, and **the integration stage uses the built jar itself**:
+GitHub Actions runs the same layers, and **the integration stage uses the built jar itself**:
 
 1. `build`: `mvn clean package` (unit tests included) → uploads `arthas-plugin-*.jar` + sha256 as an artifact;
 2. `integration-test`: downloads that artifact into `arthas-plugin/target/`, re-computes and compares the sha256,
    runs `test-compile` + `failsafe:integration-test`, then parses `failsafe-reports` and fails unless there are
    **≥ 14 test cases, 0 failures, 0 skipped**; reports are uploaded as an artifact;
-3. `release` runs only when both jobs succeed.
+3. `python-mock`: reuses that jar artifact, runs the 11 contract tests plus the 7-step end-to-end
+   (real route injection, real per-trace-id case switching, real withdrawal);
+4. `release` runs only when every job above succeeds.
 
 ## Troubleshooting
 
