@@ -715,6 +715,24 @@ class ArthasBootIntegrationIT {
             Assertions.assertTrue(waitForHttpText(traceCUrl, "origin", Duration.ofSeconds(20)).contains("origin"),
                     "traceId 不匹配任何条件时应执行原始逻辑");
 
+            String whenBeforeCommand = "mock " + traceTarget + " value --clear;"
+                    + "mock " + traceTarget + " value --when '#trace.startsWith(\"kkkk\")'"
+                    + " -b '#this.returnObj=new java.lang.String(\"before-case\")';mock --list";
+            ProcessResult whenBeforeResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, whenBeforeCommand,
+                    tempDir.resolve("vtrace-before.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, whenBeforeResult.exitCode,
+                    () -> "执行 --when + -b 规则失败，输出:\n" + whenBeforeResult.output);
+            Assertions.assertTrue(whenBeforeResult.output.contains("when=#trace.startsWith(\"kkkk\")"),
+                    () -> "--when 与 -b 组合未被识别为条件规则:\n" + whenBeforeResult.output);
+            URL traceKUrl = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=kkkk-1");
+            URL traceZUrl = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=zzzz-9");
+            Assertions.assertTrue(waitForHttpText(traceKUrl, "before-case", Duration.ofSeconds(20))
+                            .contains("before-case"),
+                    "--when 命中时 -b 未生效（方法体应被跳过并返回 before-case）");
+            Assertions.assertTrue(waitForHttpText(traceZUrl, "origin", Duration.ofSeconds(20)).contains("origin"),
+                    "--when 与 -b 组合下条件不命中时应执行原始逻辑");
+
             String traceEchoCommand = "mock " + traceTarget + " value --clear;"
                     + "mock " + traceTarget + " value -a '#this.returnObj=\"trace=\"+#this.traceId';mock --list";
             ProcessResult traceEchoResult = runArthasBootCommand(

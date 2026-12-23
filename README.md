@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#requirements)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#requirements)
-[![Tests](https://img.shields.io/badge/tests-53%20unit%20%2B%2012%20integration-brightgreen.svg)](#regression-tests)
+[![Tests](https://img.shields.io/badge/tests-54%20unit%20%2B%2012%20integration-brightgreen.svg)](#regression-tests)
 [![中文](https://img.shields.io/badge/README-中文-red.svg)](README.zh-CN.md)
 
 An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](https://github.com/alibaba/arthas):
@@ -247,6 +247,24 @@ mock com.demo.OrderService getOrder --when '#this.clazz.name.contains("Admin")' 
 mock com.demo.OrderService getOrder --when '#trace != null && #trace.length() == 32' -a '#this.json={"id":1}'
 ```
 
+`--when` gates the **whole rule**, so it composes with every other option:
+
+| Combination | Behaviour when the condition matches | When it does not match |
+| --- | --- | --- |
+| `--when` + `-b` | runs the before expression; body skipped unless `#this.skip=false` | body runs untouched |
+| `--when` + `-a` | body runs, then the after expression rewrites the result | body runs untouched |
+| `--when` + `-e` | throws at entry, body skipped | body runs untouched |
+| `--when` + `-j` | JSON is parsed only for the matched rule | no JSON parsing cost |
+
+```text
+# only requests whose trace id starts with "kkkk" hit this override
+mock com.demo.OrderService getOrder --when '#trace.startsWith("kkkk")' -b '#this.returnObj=new com.demo.Order("BEFORE-CASE", 0)'
+
+# rewrite an argument for one caller group, then still run the real body
+mock com.demo.UserService save --when '#this.params[0].name.startsWith("test-")' \
+     -b '#this.params[0].name="arthas",#this.skip=false'
+```
+
 Expression aliases available in `--when` / `-b` / `-a`: `#trace` and `#traceId` (both map to `#this.traceId`),
 `#json` (maps to `#this.json`), plus `startswith` / `endswith` as lenient spellings of `startsWith` / `endsWith`.
 `#this` exposes `params`, `clazz`, `method`, `returnObj`, `throwExp`, `json`, `skip`, `traceId`.
@@ -293,7 +311,7 @@ mvn -pl arthas-plugin test      # unit tests
 mvn -pl arthas-plugin verify    # artifact-level integration tests (real arthas-bin, real attach, real HTTP)
 ```
 
-Current size: **53 unit tests + 12 integration tests**, all green.
+Current size: **54 unit tests + 12 integration tests**, all green.
 
 The integration tests are not stubs. Each one downloads the real `arthas-bin.zip`, merges the real `arthas-core.jar`,
 attaches to a live Spring Boot / plain Java process, then asserts on real HTTP responses or command output.
@@ -311,6 +329,7 @@ attaches to a live Spring Boot / plain Java process, then asserts on real HTTP r
 | `--regex` | ✓ | ✓ regex hits a batch of methods |
 | `-v` prints enhanced bytecode | ✓ | ✓ decompiled text appears in command output |
 | `--when` multi-rule routing | ✓ | ✓ two conditional rules + fallback on one method |
+| `--when` + `-b` (return early / rewrite args) | ✓ | ✓ `before-case` returned only for matching trace id |
 | `#trace` / `#this.traceId` inside OGNL | ✓ | ✓ trace id injected into the return value |
 | Unmatched condition falls back to real logic | ✓ | ✓ `origin` returned when nothing matches |
 | `v-trace` availability & `--detect` | ✓ | ✓ real attach, prints variable + detection |

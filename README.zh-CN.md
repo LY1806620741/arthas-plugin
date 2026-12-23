@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#环境要求)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#环境要求)
-[![测试](https://img.shields.io/badge/tests-53%20单测%20%2B%2012%20集成-brightgreen.svg)](#回归测试)
+[![测试](https://img.shields.io/badge/tests-54%20%E5%8D%95%E6%B5%8B%20%2B%2012%20%E9%9B%86%E6%88%90-brightgreen.svg)](#回归测试)
 [![English](https://img.shields.io/badge/README-English-blue.svg)](README.md)
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
@@ -246,6 +246,24 @@ mock com.demo.OrderService getOrder --when '#this.clazz.name.contains("Admin")' 
 mock com.demo.OrderService getOrder --when '#trace != null && #trace.length() == 32' -a '#this.json={"id":1}'
 ```
 
+`--when` 是**整条规则的门禁**，所以和任何选项都能组合：
+
+| 组合 | 条件命中时 | 条件不命中时 |
+| --- | --- | --- |
+| `--when` + `-b` | 执行前表达式；除非 `#this.skip=false`，否则跳过方法体 | 方法体原样执行 |
+| `--when` + `-a` | 方法体执行，之后改返回值 | 方法体原样执行 |
+| `--when` + `-e` | 入口抛异常，方法体不执行 | 方法体原样执行 |
+| `--when` + `-j` | 只有命中的规则才解析 JSON | 不产生 JSON 解析开销 |
+
+```text
+# 只有 traceId 以 kkkk 开头的请求才命中这条覆盖
+mock com.demo.OrderService getOrder --when '#trace.startsWith("kkkk")' -b '#this.returnObj=new com.demo.Order("BEFORE-CASE", 0)'
+
+# 只对某一批调用方改入参，改完继续执行真实方法体
+mock com.demo.UserService save --when '#this.params[0].name.startsWith("test-")' \
+     -b '#this.params[0].name="arthas",#this.skip=false'
+```
+
 `--when` / `-b` / `-a` 里可用的别名：`#trace` 与 `#traceId`（都指向 `#this.traceId`）、`#json`（指向 `#this.json`），
 另外 `startswith` / `endswith` 是 `startsWith` / `endsWith` 的宽松写法。
 `#this` 上可用：`params`、`clazz`、`method`、`returnObj`、`throwExp`、`json`、`skip`、`traceId`。
@@ -292,7 +310,7 @@ mvn -pl arthas-plugin test      # 单测
 mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、真实 attach、真实 HTTP）
 ```
 
-当前规模：**53 个单测 + 12 个集成测试**，全部通过。
+当前规模：**54 个单测 + 12 个集成测试**，全部通过。
 
 集成测试不是打桩：每个用例都会真的下载官方 `arthas-bin.zip`、真实合并 `arthas-core.jar`、真实 attach 到
 运行中的 Spring Boot / 普通 Java 进程，再用真实 HTTP 响应或命令输出做断言。
@@ -310,6 +328,7 @@ mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、�
 | `--regex` | ✓ | ✓ 正则批量命中 |
 | `-v` 打印增强字节码 | ✓ | ✓ 反编译内容出现在命令输出里 |
 | `--when` 多规则分流 | ✓ | ✓ 同一方法两条条件规则 + 兜底 |
+| `--when` + `-b`（直接返回 / 改入参） | ✓ | ✓ 只有命中 traceId 时才返回 `before-case` |
 | `#trace` / `#this.traceId` 参与 OGNL | ✓ | ✓ traceId 被写进返回值 |
 | 条件全部不命中回真实逻辑 | ✓ | ✓ 未匹配时返回 `origin` |
 | `v-trace` 命令可用性与 `--detect` | ✓ | ✓ 真实 attach，输出变量与探测结果 |

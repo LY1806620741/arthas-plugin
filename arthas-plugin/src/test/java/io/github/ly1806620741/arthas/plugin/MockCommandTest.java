@@ -729,6 +729,33 @@ public class MockCommandTest {
     }
 
     @Test
+    @DisplayName("测试 --when 与 -b 组合：条件命中时改入参并继续执行，或直接返回跳过方法体")
+    void testWhenWithBeforeExpression() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+
+        CaseTarget target = new CaseTarget();
+        try {
+            // 条件命中 -> 把入参换成 aaaa，并且 #this.skip=false 继续执行真实方法体
+            buildWhenBeforeMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0].equals(\"rewrite\")", "#this.params[0]=\"aaaa\",#this.skip=false")
+                    .process(mockCommandProcess(instrumentation));
+            // 条件命中 -> 直接给返回值，方法体不执行
+            buildWhenBeforeMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0].equals(\"fake\")", "#this.returnObj=\"case-fake\"")
+                    .process(mockCommandProcess(instrumentation));
+
+            Assertions.assertEquals("origin:aaaa", target.value("rewrite"),
+                    "-b 改写入参后应继续执行真实方法体");
+            Assertions.assertEquals("case-fake", target.value("fake"),
+                    "-b 只设 #this.returnObj 时应跳过方法体并返回该值");
+            Assertions.assertEquals("origin:other", target.value("other"),
+                    "条件不命中时应保持原逻辑");
+        } finally {
+            clearMock(instrumentation, CaseTarget.class.getName(), "value");
+        }
+    }
+
+    @Test
     @DisplayName("测试 #trace 扩展变量可用于 --when 与 -a 表达式")
     void testTraceVariableInWhenAndAfterExpression() throws Throwable {
         Instrumentation instrumentation = installInstrumentation();
@@ -817,6 +844,13 @@ public class MockCommandTest {
     private MockCommand buildWhenMockCommand(String classPattern, String methodPattern, String whenOgnl,
             String afterOgnl) {
         MockCommand mockCommand = buildAfterMockCommand(classPattern, methodPattern, afterOgnl);
+        mockCommand.setWhenOgnl(whenOgnl);
+        return mockCommand;
+    }
+
+    private MockCommand buildWhenBeforeMockCommand(String classPattern, String methodPattern, String whenOgnl,
+            String beforeOgnl) {
+        MockCommand mockCommand = buildMockCommand(classPattern, methodPattern, beforeOgnl);
         mockCommand.setWhenOgnl(whenOgnl);
         return mockCommand;
     }
