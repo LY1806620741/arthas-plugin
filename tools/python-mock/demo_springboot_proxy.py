@@ -81,7 +81,8 @@ def free_port():
 
 
 def exists(pattern):
-    matches = [path for path in glob.glob(pattern) if "original-" not in os.path.basename(path)]
+    # absolute paths matter: java -jar / java -cp run with cwd set to the arthas home
+    matches = [os.path.abspath(path) for path in glob.glob(pattern) if "original-" not in os.path.basename(path)]
     return matches[0] if matches else None
 
 
@@ -112,7 +113,7 @@ def ensure_plugin_jar(explicit=None):
     if explicit:
         if not os.path.isfile(explicit):
             raise SystemExit("指定的插件制品不存在: " + explicit)
-        return explicit
+        return os.path.abspath(explicit)
     jar = exists(os.path.join(MODULE, "target", "arthas-plugin-*.jar"))
     if jar:
         return jar
@@ -128,7 +129,7 @@ def ensure_demo_jar(explicit=None):
     if explicit:
         if not os.path.isfile(explicit):
             raise SystemExit("指定的演示制品不存在: " + explicit)
-        return explicit
+        return os.path.abspath(explicit)
     jar = exists(os.path.join(DEMO, "target", "*.jar"))
     if jar:
         return jar
