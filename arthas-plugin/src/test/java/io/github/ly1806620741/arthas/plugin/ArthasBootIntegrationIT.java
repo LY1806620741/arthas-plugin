@@ -657,7 +657,7 @@ class ArthasBootIntegrationIT {
     }
 
     @Test
-    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 v-trace 变量与 --when 多规则按 traceId 分流")
+    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 #trace 变量与 --when 多规则按 traceId 分流")
     void artifactRegressionShouldSwitchMockCaseByTraceId() throws Exception {
         PreparedArtifact artifact = prepareEnhancedArtifact("arthas-vtrace-regression-");
         Path tempDir = artifact.tempDir;
@@ -685,7 +685,7 @@ class ArthasBootIntegrationIT {
                     () -> "关闭 strict 模式失败，输出:\n" + strictResult.output);
 
             String traceTarget = ArthasSpringBootProxyTargetApp.TraceTarget.class.getName();
-            String mockCommand = "v-trace --detect;"
+            String mockCommand = "mock --trace-detect;"
                     + "mock " + traceTarget + " value --when '#trace.startsWith(\"aaaa\")'"
                     + " -a '#this.returnObj=new java.lang.String(\"case-aaaa\")';"
                     + "mock " + traceTarget + " value --when '#trace.startswith(\"bbbb\")'"
@@ -696,13 +696,13 @@ class ArthasBootIntegrationIT {
                     tempDir.resolve("vtrace-attach.log"), Duration.ofSeconds(90));
 
             Assertions.assertEquals(0, mockResult.exitCode,
-                    () -> "执行 v-trace / --when 规则失败，输出:\n" + mockResult.output);
+                    () -> "执行 mock --trace-detect / --when 规则失败，输出:\n" + mockResult.output);
             Assertions.assertFalse(mockResult.output.contains("command not found"),
-                    () -> "v-trace 或 mock 命令未生效，输出:\n" + mockResult.output);
-            Assertions.assertTrue(mockResult.output.contains("#trace"),
-                    () -> "v-trace 未输出变量说明:\n" + mockResult.output);
+                    () -> "mock 命令未生效，输出:\n" + mockResult.output);
+            Assertions.assertTrue(mockResult.output.contains("mdc key") && mockResult.output.contains("resolved"),
+                    () -> "mock --trace-detect 未输出 #trace 解析结果:\n" + mockResult.output);
             Assertions.assertTrue(mockResult.output.contains("MDC(slf4j)"),
-                    () -> "v-trace 未输出 MDC 探测结果:\n" + mockResult.output);
+                    () -> "mock --trace-detect 未输出 MDC 探测结果:\n" + mockResult.output);
             Assertions.assertTrue(mockResult.output.contains("rule 1/2")
                             && mockResult.output.contains("rule 2/2")
                             && mockResult.output.contains("when=#trace.startsWith(\"aaaa\")"),
@@ -861,14 +861,14 @@ class ArthasBootIntegrationIT {
             URL endpoint = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=chain");
             String installCommand = "options strict false;"
                     + "mock " + traceTarget + " value -a '#this.returnObj=new java.lang.String(\"mocked\")';"
-                    + "v-trace --detect;mock --list";
+                    + "mock --trace-detect;mock --list";
             ProcessResult installResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, installCommand,
                     tempDir.resolve("chain-install.log"), Duration.ofSeconds(90));
             Assertions.assertEquals(0, installResult.exitCode,
                     () -> "安装 mock 失败，输出:\n" + installResult.output);
-            Assertions.assertTrue(installResult.output.contains("#trace"),
-                    () -> "v-trace 未在同一会话中输出变量说明:\n" + installResult.output);
+            Assertions.assertTrue(installResult.output.contains("MDC(slf4j)") && installResult.output.contains("resolved"),
+                    () -> "mock --trace-detect 未在同一会话中输出探测结果:\n" + installResult.output);
             Assertions.assertTrue(waitForHttpText(endpoint, "mocked", Duration.ofSeconds(20)).contains("mocked"),
                     "mock 未生效");
 

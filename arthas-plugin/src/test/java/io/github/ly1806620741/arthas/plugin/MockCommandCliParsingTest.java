@@ -103,8 +103,8 @@ class MockCommandCliParsingTest {
     }
 
     @Test
-    @DisplayName("CLI 能解析 -w/--when 条件表达式与 v-trace 命令名")
-    void whenOptionAndVTraceCommandShouldParse() {
+    @DisplayName("CLI 能解析 -w/--when 条件表达式与 mock 的 trace 开关")
+    void whenOptionAndTraceSwitchShouldParse() {
         MockCommand command = parse("demo.MathGame", "primeFactors",
                 "-w", "#trace.startsWith(\"aaaa\")", "-a", "#this.returnObj=null");
         Assertions.assertEquals("#trace.startsWith(\"aaaa\")", command.getWhenOgnl());
@@ -113,13 +113,12 @@ class MockCommandCliParsingTest {
                 "--when", "#trace.startsWith(\"bbbb\")");
         Assertions.assertEquals("#trace.startsWith(\"bbbb\")", longOption.getWhenOgnl());
 
-        CLI cli = CLIConfigurator.define(VTraceCommand.class);
-        Assertions.assertEquals("v-trace", cli.getName());
-        CommandLine commandLine = cli.parse(new ArrayList<>(Arrays.asList("--detect", "--mdc-key", "tid")), true);
-        VTraceCommand vTrace = new VTraceCommand();
-        CLIConfigurator.inject(commandLine, vTrace);
-        Assertions.assertTrue(vTrace.isDetect());
-        Assertions.assertEquals("tid", vTrace.getMdcKey());
+        MockCommand traceOptions = parse("demo.MathGame", "primeFactors",
+                "--trace-key", "tid", "--trace-detect", "--no-trace", "-b", "#this.returnObj=null");
+        Assertions.assertEquals("tid", traceOptions.getTraceKey());
+        Assertions.assertTrue(traceOptions.isTraceDetect());
+        Assertions.assertTrue(traceOptions.isNoTrace());
+        Assertions.assertFalse(traceOptions.isTrace());
     }
 
     private static MockCommand parse(String... args) {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>arthas-plugin — mock, v-trace, springboot for Arthas 4.1.7</title>
+<title>arthas-plugin — mock and springboot for Arthas 4.1.7</title>
 <meta name="description" content="An Arthas 4.1.7 enhancement pack: mock any method at runtime, route mocks by trace id, and expose the Arthas console through your Spring MVC port.">
 <style>
   :root{
@@ -69,7 +69,7 @@
     <p class="tag">
       An <strong>Arthas 4.1.7 enhancement pack</strong> that adds three commands to
       <a href="https://github.com/alibaba/arthas">Arthas</a>: <code>mock</code> (rewrite returns, throw, rewrite args —
-      with per-trace-id routing), <code>v-trace</code> (auto-detect OpenTelemetry / SkyWalking / SLF4J MDC), and
+      with per-trace-id routing and a built-in <code>#trace</code> variable), and
       <code>springboot</code> (expose the Arthas console through your own Spring MVC port, and remove it again).
     </p>
     <div class="badges">
@@ -86,7 +86,7 @@
   <section class="grid">
     <div class="card"><h4>mock</h4><p>Return a fake value, throw a fake exception, or rewrite arguments. No restart, no redeploy.</p></div>
     <div class="card"><h4>mock --when</h4><p>Route by trace id or any OGNL condition. Many rules per method; first match wins, no match runs the real body.</p></div>
-    <div class="card"><h4>v-trace</h4><p>Finds the current trace id from MDC / OpenTelemetry / SkyWalking and exposes it as <code>#trace</code>.</p></div>
+    <div class="card"><h4>#trace</h4><p>Finds the current trace id from MDC / OpenTelemetry / SkyWalking. It is a switch on <code>mock</code>: on by default, adjustable with <code>--trace-key</code> / <code>--no-trace</code> / <code>--trace-detect</code>.</p></div>
     <div class="card"><h4>springboot</h4><p>Injects <code>/arthas/**</code> into your Spring MVC app. List it, remove it, never clobber your own mapping.</p></div>
   </section>
 
@@ -114,13 +114,9 @@ curl -s localhost:8080/order/1
   <p>Want the real logic to run and only the result replaced? Use <code>-a</code> instead of <code>-b</code>.</p>
 
   <h2 id="trace">Demo 2 — different answers for different trace ids</h2>
-  <p>Ask the JVM where trace ids live, then install two conditional rules on the same method:</p>
-  <pre><span class="p">[arthas@2371]$</span> v-trace --detect
-mock variable : #trace / #traceId  -&gt;  OgnlContext.traceId
-usage         : mock &lt;class&gt; &lt;method&gt; --when '#trace.startsWith("aaaa")' -a '#this.returnObj=...'
-usage         : mock &lt;class&gt; &lt;method&gt; -a '#this.returnObj=#this.traceId'
-note          : 同一个方法的 --when 规则按注册顺序匹配，第一个命中的规则生效；不带 --when 的规则作为兜底
-
+  <p><code>#trace</code> is a switch on <code>mock</code>, not a separate command. Ask the JVM where trace ids live,
+  then install two conditional rules on the same method:</p>
+  <pre><span class="p">[arthas@2371]$</span> mock --trace-detect
 enabled       : true
 mdc key       : &lt;auto&gt;
 MDC(slf4j)    : available, keys=[]
@@ -234,7 +230,7 @@ ALL CHECKS PASSED</pre>
     <tr><th>Scenario</th><th>Real attach</th></tr>
     <tr><td><code>-b</code> / <code>-a</code> / <code>-e</code> / <code>-j</code></td><td>✓ response or 500 changes</td></tr>
     <tr><td><code>--when</code> multi-rule routing by trace id</td><td>✓ VIP / EMPTY / original</td></tr>
-    <tr><td><code>v-trace --detect</code></td><td>✓ prints adapters and resolved id</td></tr>
+    <tr><td><code>mock --trace-detect</code></td><td>✓ prints adapters and resolved id</td></tr>
     <tr><td><code>springboot --proxy-http</code> + AES</td><td>✓ forwards and decrypts</td></tr>
     <tr><td><code>springboot --list</code> / <code>--remove</code></td><td>✓ 404 after removal</td></tr>
     <tr><td>Route conflicts with app mapping</td><td>✓ rejected, app handler intact</td></tr>

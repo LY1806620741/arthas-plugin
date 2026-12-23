@@ -187,12 +187,23 @@ class ArthasHttpClient(object):
         return self.exec(command)
 
     def list_mocks(self):
-        """Rule lines of ``mock --list``; an empty list means no rule is active."""
+        """Rule lines of ``mock --list``; an empty list means no rule is active.
+
+        ``mock --list`` closes with a ``#trace: ...`` status line, which is not a rule.
+        """
         result = self.exec("mock --list")
         lines = result.text.splitlines()
         if lines and lines[0].startswith("Active mocks:"):
-            return [line for line in lines[1:] if line.strip()]
+            return [line for line in lines[1:]
+                    if line.strip() and not line.startswith("#trace:")]
         return []
+
+    def trace_state(self):
+        """The ``#trace: ...`` status line reported by ``mock --list`` (None when missing)."""
+        for line in self.exec("mock --list").text.splitlines():
+            if line.startswith("#trace:"):
+                return line.strip()
+        return None
 
     def clear_all(self):
         return self.exec("mock --clear-all")

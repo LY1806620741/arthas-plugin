@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>arthas-plugin — 给 Arthas 4.1.7 加 mock / v-trace / springboot</title>
+<title>arthas-plugin — 给 Arthas 4.1.7 加 mock / springboot</title>
 <meta name="description" content="Arthas 4.1.7 增强包：运行中 mock 方法、按 traceId 分流、把 Arthas 控制台通过 Spring MVC 端口代理出来。">
 <style>
   :root{
@@ -66,9 +66,8 @@
   <section class="hero">
     <h1>改运行中的 JVM，然后干净地改回来。</h1>
     <p class="tag">
-      给 <a href="https://github.com/alibaba/arthas">Arthas</a> 4.1.7 加三个命令的<strong>增强包</strong>：
-      <code>mock</code>（改返回值 / 抛异常 / 改入参，支持按 traceId 分流）、
-      <code>v-trace</code>（自动适配 OpenTelemetry / SkyWalking / SLF4J MDC）、
+      给 <a href="https://github.com/alibaba/arthas">Arthas</a> 4.1.7 加两个命令的<strong>增强包</strong>：
+      <code>mock</code>（改返回值 / 抛异常 / 改入参，支持按 traceId 分流，表达式里直接用 <code>#trace</code>）、
       <code>springboot</code>（把 Arthas 控制台从应用自己的端口代理出来，也能干净撤销）。
     </p>
     <div class="badges">
@@ -85,7 +84,7 @@
   <section class="grid">
     <div class="card"><h4>mock</h4><p>运行中改返回值、抛异常、改入参。不重启、不发版、不改代码。</p></div>
     <div class="card"><h4>mock --when</h4><p>按 traceId 或任意 OGNL 条件分流；同一方法可挂多条规则，第一个命中的生效，都不命中就跑真实逻辑。</p></div>
-    <div class="card"><h4>v-trace</h4><p>从 MDC / OpenTelemetry / SkyWalking 里找出当前 traceId，暴露成 <code>#trace</code>。</p></div>
+    <div class="card"><h4>#trace</h4><p>从 MDC / OpenTelemetry / SkyWalking 里找出当前 traceId，是 <code>mock</code> 的开关：默认开，<code>--trace-key</code> / <code>--no-trace</code> / <code>--trace-detect</code> 可调。</p></div>
     <div class="card"><h4>springboot</h4><p>往应用注入 <code>/arthas/**</code>；可列出、可撤销，冲突时拒绝注册而不是覆盖你的映射。</p></div>
   </section>
 
@@ -113,12 +112,7 @@ curl -s localhost:8080/order/1
   <p>想保留真实逻辑、只替换结果，把 <code>-b</code> 换成 <code>-a</code>。</p>
 
   <h2 id="trace">演示二：不同 traceId 走不同 mock</h2>
-  <pre><span class="p">[arthas@2371]$</span> v-trace --detect
-mock variable : #trace / #traceId  -&gt;  OgnlContext.traceId
-usage         : mock &lt;class&gt; &lt;method&gt; --when '#trace.startsWith("aaaa")' -a '#this.returnObj=...'
-usage         : mock &lt;class&gt; &lt;method&gt; -a '#this.returnObj=#this.traceId'
-note          : 同一个方法的 --when 规则按注册顺序匹配，第一个命中的规则生效；不带 --when 的规则作为兜底
-
+  <pre><span class="p">[arthas@2371]$</span> mock --trace-detect
 enabled       : true
 mdc key       : &lt;auto&gt;
 MDC(slf4j)    : available, keys=[]
@@ -228,7 +222,7 @@ ALL CHECKS PASSED</pre>
     <tr><th>场景</th><th>真实 attach 回归</th></tr>
     <tr><td><code>-b</code> / <code>-a</code> / <code>-e</code> / <code>-j</code></td><td>✓ 响应变化或 500</td></tr>
     <tr><td><code>--when</code> 按 traceId 分流</td><td>✓ VIP / EMPTY / 原始值</td></tr>
-    <tr><td><code>v-trace --detect</code></td><td>✓ 打印适配器与解析结果</td></tr>
+    <tr><td><code>mock --trace-detect</code></td><td>✓ 打印适配器与解析结果</td></tr>
     <tr><td><code>springboot --proxy-http</code> + AES</td><td>✓ 真实转发与解密</td></tr>
     <tr><td><code>springboot --list</code> / <code>--remove</code></td><td>✓ 撤销后 404</td></tr>
     <tr><td>与应用既有映射冲突</td><td>✓ 拒绝注册，应用 handler 正常</td></tr>

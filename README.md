@@ -9,8 +9,7 @@
 
 An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](https://github.com/alibaba/arthas):
 
-- **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method.
-- **`v-trace`** — inspect the trace context of the current thread and expose it to `mock` as the `#trace` variable. Auto-detects **OpenTelemetry**, **SkyWalking**, and **SLF4J MDC**.
+- **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method. Expressions can use `#trace` / `#this.traceId` directly; the source is auto-detected from **SLF4J MDC**, **OpenTelemetry** or **SkyWalking**.
 - **`springboot`** — expose the Arthas HTTP console through your Spring MVC app's own port, optionally AES-encrypted. Routes can be listed and removed at runtime, and never silently override your own mappings.
 
 The deliverable is a single jar, `arthas-plugin-0.0.3.jar`, which **patches the official `arthas-core.jar`**.
@@ -69,7 +68,7 @@ options strict false
 | Return fake data from a method without touching code | `mock com.demo.OrderService load -b '#this.returnObj=@{...}'` |
 | One method, different results per case | `mock ... --when '#trace.startsWith("aaaa")' -b '...'` |
 | Make a method throw, to verify fallback/retry | `mock com.demo.OrderService load -e 'new java.lang.IllegalStateException("boom")'` |
-| Find out where the trace id actually lives | `v-trace --detect` |
+| Find out where the trace id actually lives | `mock --trace-detect` |
 | Drop every mock | `mock --clear-all` |
 | Expose the Arthas console on the app port | `springboot --proxy-http --route /arthas/**` |
 | Withdraw injected routes | `springboot --remove-all` |
@@ -181,39 +180,39 @@ and a rule without `--when` acts as the fallback.
 
 ### 1. Ask the app where its trace ids live
 
+`#trace` is not a separate command — it is a switch on `mock`. Installing a rule can also tell you where this JVM
+keeps its trace id:
+
 ```text
-v-trace --detect
+mock --trace-detect
 ```
 
 ```text
-mock variable : #trace / #traceId  ->  OgnlContext.traceId
-usage         : mock <class> <method> --when '#trace.startsWith("aaaa")' -a '#this.returnObj=...'
-usage         : mock <class> <method> -a '#this.returnObj=#this.traceId'
-note          : 同一个方法的 --when 规则按注册顺序匹配，第一个命中的规则生效；不带 --when 的规则作为兜底
 enabled       : true
 mdc key       : <auto>
 MDC(slf4j)    : available, keys=[traceId]
 OpenTelemetry : not found
 SkyWalking    : not found
-resolved      : 4bf92f3577b34da6a3ce929d0e0e4736 (source=mdc:traceId)
+resolved      : 4bf92f3577b34da6a3ce929d0e0e4736  (source: mdc:traceId)
 ```
 
-Resolution order: an explicit override → **MDC** (`traceId`, `trace_id`, `traceid`, `tid`, `trace-id`,
-`X-B3-TraceId`, `otelTraceId`, ...) → **OpenTelemetry** (`Span.current().getSpanContext().getTraceId()`) →
-**SkyWalking** (`TraceContext.traceId()`). The first non-blank value becomes `#trace`.
+Resolution order: **MDC** (`traceId`, `trace_id`, `traceid`, `tid`, `trace-id`, `X-B3-TraceId`, `otelTraceId`, ...) →
+**OpenTelemetry** (`Span.current().getSpanContext().getTraceId()`) → **SkyWalking** (`TraceContext.traceId()`). The
+first non-blank value becomes `#trace`; when nothing is available `#trace` is empty, so `--when` rules simply do not
+match and the original logic runs.
 
-The override (`v-trace --override <id>`) is ThreadLocal: it only affects the thread running the command, so business
-threads keep reading their own MDC / OTel / SkyWalking context.
-
-Handy options:
+Three options cover it:
 
 ```text
-v-trace                          # print the variable and its usage
-v-trace --detect                 # also dump adapter detection details
-v-trace --detect --mdc-key requestId    # your app logs the trace id under a custom MDC key
-v-trace --override demo-1234     # force #trace for the current thread only (local experiments)
-v-trace --clear-override
-v-trace --disable / --enable     # turn resolution off / on
+mock <class> <method> --when '#trace.startsWith("aaaa")' -b '...'   # already on by default, nothing to add
+mock <class> <method> --trace-key requestId -b '...'                # your app keeps the id under a custom MDC key
+mock <class> <method> --no-trace -b '...'                           # this JVM never needs #trace, skip the lookup
+```
+
+`mock --list` ends with one status line, so the switch and the current value are always visible:
+
+```text
+#trace: enabled, mdc-key=<auto>, current=4bf92f3577b34da6a3ce929d0e0e4736 (mdc:traceId)
 ```
 
 ### 2. Install several rules for the same method
@@ -426,7 +425,7 @@ attaches to a live Spring Boot / plain Java process, then asserts on real HTTP r
 | `mock` + native `watch` / `trace` in one session | - | ✓ `watch` prints `@String[mocked]`, `trace` shows `OgnlMockAdvice` |
 | `#trace` / `#this.traceId` inside OGNL | ✓ | ✓ trace id injected into the return value |
 | Unmatched condition falls back to real logic | ✓ | ✓ `origin` returned when nothing matches |
-| `v-trace` availability & `--detect` | ✓ | ✓ real attach, prints variable + detection |
+| `mock --trace-detect` / the `#trace` line in `--list` | ✓ | ✓ real attach, prints detection and resolution |
 | strict mode rejection | ✓ | ✓ prompts `options strict false` |
 | `springboot --proxy-http` (default / custom route) | ✓ | ✓ real forwarding |
 | Same route re-injected | ✓ | ✓ no `Ambiguous mapping`, still forwarding |
@@ -454,9 +453,9 @@ GitHub Actions runs three layers, and **the integration stage uses the built jar
 | `No method matched: xxx` | Wrong method name, or `abstract` / `native` / constructor | Confirm with `sm com.demo.Foo bar` |
 | `mock --exception expression must evaluate to java.lang.Throwable` | `-e` holds a plain value | Use `new java.lang.IllegalStateException("boom")` |
 | `--list` shows rules but results do not change | Attached to a different PID, or rules were cleared | Check the PID, reinstall the rule |
-| `--when` rules never fire | `#trace` is empty in that thread (no MDC/OTel/SkyWalking) | `v-trace --detect`, then set `--mdc-key` |
+| `--when` rules never fire | `#trace` is empty in that thread (no MDC/OTel/SkyWalking) | `mock --trace-detect`, then `--trace-key tid` |
 | Every request hits the same rule | A rule without `--when` was installed last | Reinstall only the conditional rules |
-| `command not found: v-trace` | The patch jar was not applied to this `arthas-core.jar` | Re-run `java -jar arthas-plugin-*.jar` |
+| `command not found: mock` | The patch jar was not applied to this `arthas-core.jar` | Re-run `java -jar arthas-plugin-*.jar` |
 
 ## FAQ
 

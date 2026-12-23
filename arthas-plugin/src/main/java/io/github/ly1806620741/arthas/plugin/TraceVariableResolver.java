@@ -13,11 +13,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>当前提供 {@code #trace}（别名 {@code #traceId}）变量：在每次 mock 表达式执行前，
  * 自动从主流链路追踪组件里取出当前线程的 traceId，供 {@code --when} 条件与 {@code -b/-a} 表达式使用。</p>
  *
- * <p>探测顺序：</p>
+ * <p>它只是 {@code mock} 命令的一个开关（{@code --trace / --no-trace / --trace-key}），没有独立命令。
+ * 探测顺序：</p>
  * <ol>
- *   <li>显式 override（{@code v-trace --override xxx}，主要用于本地验证/单测）；</li>
  *   <li>MDC（logback / log4j2 等，key 依次尝试 {@code traceId}、{@code trace_id}、{@code tid}、
- *       {@code X-B3-TraceId} 等，可用 {@code v-trace --mdc-key} 指定）；</li>
+ *       {@code X-B3-TraceId} 等，可用 {@code mock --trace-key} 指定）；</li>
  *   <li>OpenTelemetry（{@code io.opentelemetry.api.trace.Span}）；</li>
  *   <li>SkyWalking（{@code org.apache.skywalking.apm.toolkit.trace.TraceContext}）。</li>
  * </ol>
@@ -39,7 +39,6 @@ public final class TraceVariableResolver {
     private static volatile boolean enabled = true;
     private static volatile String preferredMdcKey;
 
-    private static final ThreadLocal<String> OVERRIDE = new ThreadLocal<String>();
     private static final ThreadLocal<String> LAST_SOURCE = new ThreadLocal<String>();
 
     private static volatile ClassLoader cachedMdcLoader;
@@ -66,22 +65,6 @@ public final class TraceVariableResolver {
         preferredMdcKey = key == null || key.trim().isEmpty() ? null : key.trim();
     }
 
-    public static void setOverride(String traceId) {
-        if (traceId == null || traceId.trim().isEmpty()) {
-            OVERRIDE.remove();
-        } else {
-            OVERRIDE.set(traceId.trim());
-        }
-    }
-
-    public static String getOverride() {
-        return OVERRIDE.get();
-    }
-
-    public static void clearOverride() {
-        OVERRIDE.remove();
-    }
-
     /** 上一次 {@link #resolve()} 实际命中的来源，例如 {@code mdc:traceId}。 */
     public static String currentSource() {
         return LAST_SOURCE.get();
@@ -91,11 +74,6 @@ public final class TraceVariableResolver {
      * 解析当前线程的 traceId，取不到时返回 {@code null}。
      */
     public static String resolve() {
-        String override = OVERRIDE.get();
-        if (override != null && !override.isEmpty()) {
-            LAST_SOURCE.set("override");
-            return override;
-        }
         LAST_SOURCE.remove();
         if (!enabled) {
             return null;
@@ -260,7 +238,7 @@ public final class TraceVariableResolver {
     }
 
     /**
-     * 探测当前 JVM 里可用的 trace 组件与 MDC 内容，用于 {@code v-trace --detect}。
+     * 探测当前 JVM 里可用的 trace 组件与 MDC 内容，用于 {@code mock --trace-detect}。
      */
     public static List<String> detect() {
         List<String> lines = new ArrayList<String>();
@@ -280,10 +258,6 @@ public final class TraceVariableResolver {
         Class<?> skyWalkingClass = traceClass(SKYWALKING_CLASS);
         lines.add("SkyWalking    : " + (skyWalkingClass == null ? "not found" : "available (" + SKYWALKING_CLASS + ")"));
 
-        String override = OVERRIDE.get();
-        if (override != null && !override.isEmpty()) {
-            lines.add("override      : " + override);
-        }
         String resolved = resolve();
         lines.add("resolved      : " + (resolved == null ? "<none>" : resolved + "  (source: " + currentSource() + ")"));
         return lines;
@@ -306,14 +280,12 @@ public final class TraceVariableResolver {
     }
 
     /**
-     * {@code v-trace} 命令的输出：变量名与用法提示。
+     * 一行状态，挂在 {@code mock --list} 末尾，方便一眼看出 #trace 当前是否可用。
      */
-    public static List<String> describeVariable() {
-        List<String> lines = new ArrayList<String>();
-        lines.add("mock variable : #" + VARIABLE_NAME + " / #traceId  ->  OgnlContext.traceId");
-        lines.add("usage         : mock <class> <method> --when '#trace.startsWith(\"aaaa\")' -a '#this.returnObj=...'");
-        lines.add("usage         : mock <class> <method> -a '#this.returnObj=#this.traceId'");
-        lines.add("note          : 同一个方法的 --when 规则按注册顺序匹配，第一个命中的规则生效；不带 --when 的规则作为兜底");
-        return lines;
+    public static String describeState() {
+        String resolved = resolve();
+        return "#" + VARIABLE_NAME + ": " + (enabled ? "enabled" : "disabled")
+                + ", mdc-key=" + (preferredMdcKey == null ? "<auto>" : preferredMdcKey)
+                + ", current=" + (resolved == null ? "<none>" : resolved + " (" + currentSource() + ")");
     }
 }

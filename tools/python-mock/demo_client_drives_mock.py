@@ -121,6 +121,9 @@ def main(argv=None):
               all("when=" in rule for rule in rules) and any("null-" in rule for rule in rules)
               and any("boom-" in rule for rule in rules), " | ".join(rules))
         check("规则里带 strict=false", all("strict=false" in rule for rule in rules), " | ".join(rules))
+        state = client.trace_state()
+        check("mock --list 末尾带 #trace 状态行", state is not None and state.startswith("#trace: enabled"),
+              str(state))
 
         step("5. 客户端清理，行为回到真实逻辑")
         client.clear_all()

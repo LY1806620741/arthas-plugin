@@ -762,25 +762,27 @@ public class MockCommandTest {
 
         CaseTarget target = new CaseTarget();
         try {
-            TraceVariableResolver.setOverride("aaaa-1");
+            // 用真实 SLF4J MDC 造 traceId：这正是生产里 logback/log4j2 的做法
+            org.slf4j.MDC.put("traceId", "aaaa-1");
             buildWhenMockCommand(CaseTarget.class.getName(), "value",
                     "#trace.startsWith(\"aaaa\")", "#this.returnObj=\"trace-a:\"+#this.traceId")
                     .process(mockCommandProcess(instrumentation));
-            TraceVariableResolver.setOverride("bbbb-2");
+            org.slf4j.MDC.put("traceId", "bbbb-2");
             buildWhenMockCommand(CaseTarget.class.getName(), "value",
                     "#trace.startswith(\"bbbb\")", "#this.returnObj=\"trace-b:\"+#trace")
                     .process(mockCommandProcess(instrumentation));
 
-            TraceVariableResolver.setOverride("aaaa-1");
+            org.slf4j.MDC.put("traceId", "aaaa-1");
             Assertions.assertEquals("trace-a:aaaa-1", target.value("x"));
-            TraceVariableResolver.setOverride("bbbb-2");
+            org.slf4j.MDC.put("traceId", "bbbb-2");
             Assertions.assertEquals("trace-b:bbbb-2", target.value("x"));
 
-            TraceVariableResolver.clearOverride();
+            org.slf4j.MDC.remove("traceId");
+            Assertions.assertNull(TraceVariableResolver.resolve(), "#trace 应随 MDC 一起消失");
             Assertions.assertEquals("origin:x", target.value("x"),
                     "没有 traceId 时规则不命中，应保持原逻辑");
         } finally {
-            TraceVariableResolver.clearOverride();
+            org.slf4j.MDC.remove("traceId");
             clearMock(instrumentation, CaseTarget.class.getName(), "value");
         }
     }
@@ -812,33 +814,32 @@ public class MockCommandTest {
     }
 
     @Test
-    @DisplayName("测试 v-trace 命令输出变量说明与组件探测结果")
-    void testVTraceCommandPrintsVariableAndDetection() {
-        VTraceCommand command = new VTraceCommand();
-        command.setDetect(true);
-        command.setMdcKey("tid");
+    @DisplayName("mock --trace-detect 的探测输出与 --list 末尾的 #trace 状态行")
+    void testTraceDetectAndListFooter() {
+        TraceVariableResolver.setPreferredMdcKey("tid");
+        try {
+            org.slf4j.MDC.put("tid", "traced-42");
+            String detection = String.join("\n", TraceVariableResolver.detect());
+            Assertions.assertTrue(detection.contains("MDC(slf4j)"), () -> "未输出组件探测结果: " + detection);
+            Assertions.assertTrue(detection.contains("mdc key"), () -> "未输出当前 MDC key: " + detection);
+            Assertions.assertTrue(detection.contains("resolved      : traced-42"), () -> "未解析到 MDC 里的值: " + detection);
 
-        CommandProcess commandProcess = Mockito.mock(CommandProcess.class);
-        java.util.List<String> rendered = new ArrayList<>();
-        Mockito.doAnswer(invocation -> {
-            Object result = invocation.getArgument(0);
-            if (result instanceof com.taobao.arthas.core.command.model.EchoModel) {
-                rendered.add(String.valueOf(
-                        ((com.taobao.arthas.core.command.model.EchoModel) result).getContent()));
+            String footer = TraceVariableResolver.describeState();
+            Assertions.assertTrue(footer.startsWith("#trace: enabled"), () -> footer);
+            Assertions.assertTrue(footer.contains("mdc-key=tid"), () -> footer);
+            Assertions.assertTrue(footer.contains("current=traced-42"), () -> footer);
+
+            TraceVariableResolver.setEnabled(false);
+            try {
+                Assertions.assertNull(TraceVariableResolver.resolve(), "--no-trace 生效后应不再解析");
+                Assertions.assertTrue(TraceVariableResolver.describeState().startsWith("#trace: disabled"));
+            } finally {
+                TraceVariableResolver.setEnabled(true);
             }
-            return null;
-        }).when(commandProcess).appendResult(Mockito.any());
-
-        command.process(commandProcess);
-
-        Mockito.verify(commandProcess).end(Mockito.eq(0), Mockito.eq("OK"));
-        String output = String.join("\n", rendered);
-        Assertions.assertTrue(output.contains("#trace"), () -> "v-trace 未说明 #trace 变量: " + output);
-        Assertions.assertTrue(output.contains("--when"), () -> "v-trace 未给出用法示例: " + output);
-        Assertions.assertTrue(output.contains("enabled"), () -> "v-trace 未输出开关状态: " + output);
-        Assertions.assertTrue(output.contains("MDC(slf4j)"), () -> "v-trace 未输出组件探测结果: " + output);
-        Assertions.assertEquals("tid", TraceVariableResolver.getPreferredMdcKey());
-        TraceVariableResolver.setPreferredMdcKey(null);
+        } finally {
+            org.slf4j.MDC.remove("tid");
+            TraceVariableResolver.setPreferredMdcKey(null);
+        }
     }
 
     private MockCommand buildWhenMockCommand(String classPattern, String methodPattern, String whenOgnl,

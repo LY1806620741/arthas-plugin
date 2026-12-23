@@ -72,7 +72,7 @@ public class DemoApplication {
 
         /**
          * The demo endpoint. The trace id is copied into MDC under {@code traceId},
-         * which is exactly what {@code v-trace} auto-detects.
+         * which is exactly what {@code mock}'s {@code #trace} variable reads.
          */
         @GetMapping("/order/{id}")
         public ResponseEntity<Order> order(@PathVariable long id,

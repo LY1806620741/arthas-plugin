@@ -15,7 +15,7 @@
     <artifactId>arthas-plugin-demo</artifactId>
     <version>0.0.1</version>
     <name>arthas-plugin-demo</name>
-    <description>Minimal Spring Boot app used to demo the arthas-plugin mock / v-trace / springboot commands</description>
+    <description>Minimal Spring Boot app used to demo the arthas-plugin mock / springboot commands</description>
 
     <properties>
         <java.version>8</java.version>

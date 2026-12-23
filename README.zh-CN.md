@@ -9,8 +9,7 @@
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
 
-- **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。
-- **`v-trace`**：探测当前线程的链路上下文，并把它暴露成 `mock` 的 `#trace` 变量。自动适配 **OpenTelemetry**、**SkyWalking**、**SLF4J MDC**。
+- **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。表达式里可直接用 `#trace` / `#this.traceId`，来源自动适配 **SLF4J MDC**、**OpenTelemetry**、**SkyWalking**。
 - **`springboot`**：把 Arthas 的 HTTP 控制台通过 Spring MVC 应用自己的端口代理出来，可选 AES 加密；路由可运行时列出 / 撤销，且不会静默覆盖应用自己的映射。
 
 交付物只有一个 jar：`arthas-plugin-0.0.3.jar`，作用是**增强官方 `arthas-core.jar`**。
@@ -69,7 +68,7 @@ options strict false
 | 不改代码就让某个方法返回假数据 | `mock com.demo.OrderService load -b '#this.returnObj=@{...}'` |
 | 同一个方法，不同 case 返回不同结果 | `mock ... --when '#trace.startsWith("aaaa")' -b '...'` |
 | 让某个方法抛异常，验证降级/重试 | `mock com.demo.OrderService load -e 'new java.lang.IllegalStateException("boom")'` |
-| 看清 traceId 到底藏在哪 | `v-trace --detect` |
+| 看清 traceId 到底藏在哪 | `mock --trace-detect` |
 | 撤销全部 mock | `mock --clear-all` |
 | 把 Arthas 控制台从应用端口暴露出去 | `springboot --proxy-http --route /arthas/**` |
 | 撤销注入的路由 | `springboot --remove-all` |
@@ -181,38 +180,37 @@ mock --clear-all
 
 ### 一、先问应用：traceId 到底在哪
 
+`#trace` 不是独立命令，它就是 `mock` 的一个开关：装规则时可以顺手让插件告诉你这个 JVM 里的 traceId 从哪来。
+
 ```text
-v-trace --detect
+mock --trace-detect
 ```
 
 ```text
-mock variable : #trace / #traceId  ->  OgnlContext.traceId
-usage         : mock <class> <method> --when '#trace.startsWith("aaaa")' -a '#this.returnObj=...'
-usage         : mock <class> <method> -a '#this.returnObj=#this.traceId'
-note          : 同一个方法的 --when 规则按注册顺序匹配，第一个命中的规则生效；不带 --when 的规则作为兜底
 enabled       : true
 mdc key       : <auto>
 MDC(slf4j)    : available, keys=[traceId]
 OpenTelemetry : not found
 SkyWalking    : not found
-resolved      : 4bf92f3577b34da6a3ce929d0e0e4736 (source=mdc:traceId)
+resolved      : 4bf92f3577b34da6a3ce929d0e0e4736  (source: mdc:traceId)
 ```
 
-取值顺序：显式覆盖（`v-trace --override <id>`）→ **MDC**（依次尝试 `traceId`、`trace_id`、`traceid`、`tid`、
-`trace-id`、`X-B3-TraceId`、`otelTraceId` …）→ **OpenTelemetry**（`Span.current().getSpanContext().getTraceId()`）→
-**SkyWalking**（`TraceContext.traceId()`）。第一个非空值就是 `#trace`。
+取值顺序：**MDC**（依次尝试 `traceId`、`trace_id`、`traceid`、`tid`、`trace-id`、`X-B3-TraceId`、`otelTraceId` …）→
+**OpenTelemetry**（`Span.current().getSpanContext().getTraceId()`）→ **SkyWalking**（`TraceContext.traceId()`）。
+第一个非空值就是 `#trace`；都不存在时 `#trace` 为空，`--when` 规则自然不命中，逻辑按原样执行。
 
-覆盖值是 ThreadLocal 的：只影响执行该命令的线程，业务线程仍然读自己的 MDC / OTel / SkyWalking 上下文。
-
-常用参数：
+三个参数就够：
 
 ```text
-v-trace                                 # 打印变量说明与用法
-v-trace --detect                        # 额外输出各组件探测结果
-v-trace --detect --mdc-key requestId    # 你的应用把 traceId 存在自定义 MDC key 下
-v-trace --override demo-1234            # 只对当前线程强制一个值（本地调试 / 自测）
-v-trace --clear-override
-v-trace --disable / --enable            # 关闭 / 打开解析
+mock <class> <method> --when '#trace.startsWith("aaaa")' -b '...'   # 默认已启用 #trace，什么都不用加
+mock <class> <method> --trace-key requestId -b '...'                # 你的应用把 traceId 存在自定义 MDC key 下
+mock <class> <method> --no-trace -b '...'                           # 这个 JVM 不需要 #trace，省掉每次查找
+```
+
+`mock --list` 末尾会带一行状态，顺手确认开关和当前值：
+
+```text
+#trace: enabled, mdc-key=<auto>, current=4bf92f3577b34da6a3ce929d0e0e4736 (mdc:traceId)
 ```
 
 ### 二、给同一个方法写多条规则
@@ -418,7 +416,7 @@ python3 tools/python-mock/demo_client_drives_mock.py      # 真实 attach：HTTP
 | `mock` + 原生 `watch` / `trace` 同会话串联 | - | ✓ `watch` 打印 `@String[mocked]`，`trace` 出现 `OgnlMockAdvice` |
 | `#trace` / `#this.traceId` 参与 OGNL | ✓ | ✓ traceId 被写进返回值 |
 | 条件全部不命中回真实逻辑 | ✓ | ✓ 未匹配时返回 `origin` |
-| `v-trace` 命令可用性与 `--detect` | ✓ | ✓ 真实 attach，输出变量与探测结果 |
+| `mock --trace-detect` / `--list` 的 `#trace` 状态行 | ✓ | ✓ 真实 attach，输出组件探测与解析结果 |
 | strict 未关闭时拒绝安装 | ✓ | ✓ 提示 `options strict false` |
 | `springboot --proxy-http`（默认 / 自定义路由） | ✓ | ✓ 真实转发到后端 |
 | 同一路由重复注入 | ✓ | ✓ 不报 `Ambiguous mapping`，转发仍可用 |
@@ -444,9 +442,9 @@ GitHub Actions 分三层跑，且**集成测试与 Python 客户端回归用的�
 | `No method matched: xxx` | 方法名不对，或方法是 `abstract` / `native` / 构造器 | 用 `sm com.demo.Foo bar` 确认方法 |
 | `mock --exception expression must evaluate to java.lang.Throwable` | `-e` 写成了普通值 | 用 `new java.lang.IllegalStateException("boom")` |
 | `--list` 里有规则但返回值没变 | attach 的 PID 与实际调用方不一致，或规则已被 `--clear` | 确认 PID，重新装一次 |
-| `--when` 规则一直不命中 | 那个线程里 `#trace` 是空的（没有 MDC / OTel / SkyWalking） | `v-trace --detect`，必要时设 `--mdc-key` |
+| `--when` 规则一直不命中 | 那个线程里 `#trace` 是空的（没有 MDC / OTel / SkyWalking） | `mock --trace-detect`，必要时 `--trace-key tid` |
 | 所有请求都命中同一条规则 | 最后装了一条不带 `--when` 的规则 | 只重装条件规则（或先 `--clear`） |
-| `command not found: v-trace` | 这份 `arthas-core.jar` 没被增强包打过 | 重新执行 `java -jar arthas-plugin-*.jar` |
+| `command not found: mock` | 这份 `arthas-core.jar` 没被增强包打过 | 重新执行 `java -jar arthas-plugin-*.jar` |
 
 ## 常见问题
 

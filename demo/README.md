@@ -18,7 +18,7 @@ curl -s localhost:8080/order/1 -H 'X-Trace-Id: aaaa-1'
 - `-a '#this.returnObj=null'` → real logic runs, return value replaced
 - `--when '#trace.startsWith("aaaa")'` → routing by the trace id put into MDC by `OrderController`
 
-`X-Trace-Id` is copied into SLF4J MDC under the key `traceId`, which is exactly what `v-trace` auto-detects.
+`X-Trace-Id` is copied into SLF4J MDC under the key `traceId`, which is exactly what `mock`'s `#trace` variable reads.
 
 ## Full chain without building anything by hand
 

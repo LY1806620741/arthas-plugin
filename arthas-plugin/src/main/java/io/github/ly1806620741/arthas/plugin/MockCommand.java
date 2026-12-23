@@ -68,10 +68,11 @@ import ognl.OgnlRuntime;
         " 11. JSON支持@type指定具体对象类型: mock com.demo.AnimalService load -j '{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}' -a '#this.returnObj=#json'\n" +
         " 12. 双层多态预解析示例(外层容器+内层元素都带@type): mock com.demo.AnimalService save -j '{\"@type\":\"com.demo.GenericListResult\",\"items\":[{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}]}' -b '#json.items[0].name=\"patched\",#this.params[0]=#json,#this.skip=false'\n" +
         " 13. 执行后抛异常: mock com.demo.PayService pay -a '#this.throwExp=new java.lang.IllegalStateException(\"支付失败\")'\n" +
-        " 14. 按 traceId 分流(需 v-trace, 自动识别 MDC/OpenTelemetry/SkyWalking): mock com.demo.OrderService getOrder --when '#trace.startsWith(\"aaaa\")' -a '#this.returnObj=new com.demo.Order(\"CASE-A\", 1)'\n" +
+        " 14. 按 traceId 分流(#trace 自动识别 MDC/OpenTelemetry/SkyWalking): mock com.demo.OrderService getOrder --when '#trace.startsWith(\"aaaa\")' -a '#this.returnObj=new com.demo.Order(\"CASE-A\", 1)'\n" +
         " 15. 同一方法写入多条规则, 不同 case 不同效果: mock com.demo.OrderService getOrder --when '#trace.startsWith(\"bbbb\")' -a '#this.returnObj=new com.demo.Order(\"CASE-B\", 2)'\n" +
         " 16. 把 traceId 直接塞进返回值: mock com.demo.OrderService getOrder -a '#this.returnObj=\"trace=\"+#this.traceId'\n" +
-        " 17. 查看 trace 变量状态: v-trace --detect\n")
+        " 17. 看 #trace 从哪来: mock --trace-detect (或 mock --list 末尾那一行)\n" +
+        " 18. 关掉 #trace 解析 / 指定 MDC key: mock <class> <method> --no-trace -b '...' / mock ... --trace-key requestId -b '...'\n")
 public class MockCommand extends AnnotatedCommand {
 
     private static final Logger logger = LoggerFactory.getLogger(MockCommand.class);
@@ -88,6 +89,10 @@ public class MockCommand extends AnnotatedCommand {
     private boolean list = false;
     private boolean isRegEx = false;
     private boolean verbose = false;
+    private boolean trace = false;
+    private boolean noTrace = false;
+    private String traceKey;
+    private boolean traceDetect = false;
 
     /** 另一条命令（watch/trace 或上一次 HTTP exec）刚释放会话锁时的等待上限。 */
     private static final long LOCK_WAIT_MILLIS = 2000L;
@@ -100,6 +105,30 @@ public class MockCommand extends AnnotatedCommand {
     private static final String SPRING_CGLIB_MARKER_ALT = "$$SpringCGLIB$$";
     private static final String CGLIB_MARKER = "$$EnhancerByCGLIB$$";
     private static final String STRICT_DISABLE_HINT = "mock requires `options strict false` before installation when using OGNL/JSON; current strict=true may install successfully but fail at runtime.";
+
+    @Option(longName = "trace", flag = true)
+    @Description("Enable the #trace variable (#traceId alias) for mock expressions; it is on by default, this flag is for scripts that change it back")
+    public void setTrace(boolean trace) {
+        this.trace = trace;
+    }
+
+    @Option(longName = "no-trace", flag = true)
+    @Description("Skip resolving #trace for this JVM: saves the MDC/OpenTelemetry/SkyWalking lookup when no rule needs it")
+    public void setNoTrace(boolean noTrace) {
+        this.noTrace = noTrace;
+    }
+
+    @Option(longName = "trace-key")
+    @Description("MDC key that holds the trace id, e.g. traceId / tid / requestId (default: try the common keys)")
+    public void setTraceKey(String traceKey) {
+        this.traceKey = traceKey;
+    }
+
+    @Option(longName = "trace-detect", flag = true)
+    @Description("Print which trace component is available and what #trace currently resolves to")
+    public void setTraceDetect(boolean traceDetect) {
+        this.traceDetect = traceDetect;
+    }
 
     @Argument(index = 0, argName = "class-pattern", required = false)
     @Description("The full qualified class name you want to mock")
@@ -206,6 +235,22 @@ public class MockCommand extends AnnotatedCommand {
         return isRegEx;
     }
 
+    public boolean isTrace() {
+        return trace;
+    }
+
+    public boolean isNoTrace() {
+        return noTrace;
+    }
+
+    public String getTraceKey() {
+        return traceKey;
+    }
+
+    public boolean isTraceDetect() {
+        return traceDetect;
+    }
+
     public boolean isVerbose() {
         return verbose;
     }
@@ -269,8 +314,33 @@ public class MockCommand extends AnnotatedCommand {
             Instrumentation inst = session.getInstrumentation();
             Class<?> runtimeAdviceClass = ensureAdviceClassesVisible(inst);
 
+            if (trace && noTrace) {
+                process.end(-1, "--trace and --no-trace cannot be used together.");
+                return;
+            }
+            if (trace) {
+                TraceVariableResolver.setEnabled(true);
+            }
+            if (noTrace) {
+                TraceVariableResolver.setEnabled(false);
+            }
+            if (traceKey != null && !traceKey.trim().isEmpty()) {
+                TraceVariableResolver.setPreferredMdcKey(traceKey);
+            }
+            if (traceDetect && classPattern == null && !list && !clear && !clearAll) {
+                EchoModel traceModel = new EchoModel();
+                traceModel.setContent(String.join("\n", TraceVariableResolver.detect()));
+                process.appendResult(traceModel);
+                process.end(0, "OK");
+                return;
+            }
+
             if (list) {
-                process.end(0, formatMockList(describeRuntimeMocks(runtimeAdviceClass)));
+                String listed = formatMockList(describeRuntimeMocks(runtimeAdviceClass));
+                if (traceDetect) {
+                    listed = listed + "\n" + String.join("\n", TraceVariableResolver.detect());
+                }
+                process.end(0, listed + "\n" + TraceVariableResolver.describeState());
                 return;
             }
 
@@ -783,7 +853,7 @@ public class MockCommand extends AnnotatedCommand {
          * mock 表达式规范化：
          * <ul>
          *   <li>{@code #json} -&gt; {@code #this.json}</li>
-         *   <li>{@code #trace} / {@code #traceId} -&gt; {@code #this.traceId}（v-trace 注入的扩展变量）</li>
+         *   <li>{@code #trace} / {@code #traceId} -&gt; {@code #this.traceId}（mock --trace 注入的扩展变量，默认开启）</li>
          *   <li>{@code .startswith(} / {@code .endswith(} -&gt; {@code .startsWith(} / {@code .endsWith(}</li>
          * </ul>
          */
