@@ -7,6 +7,7 @@ import java.io.OutputStream;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
@@ -14,6 +15,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
@@ -22,6 +24,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.GZIPInputStream;
 
@@ -53,17 +56,94 @@ final class SpringHttpProxyInstaller {
 	private SpringHttpProxyInstaller() {
 	}
 
-	static int install(SpringProxyConfig config, Instrumentation instrumentation) throws Exception {
-		int installed = 0;
+	static InstallResult install(SpringProxyConfig config, Instrumentation instrumentation) throws Exception {
+		InstallResult result = new InstallResult();
 		for (Object applicationContext : findApplicationContexts(instrumentation)) {
 			Object handlerMapping = findHandlerMappingWithControllers(applicationContext);
 			if (handlerMapping == null) {
 				continue;
 			}
-			registerRoute(applicationContext, handlerMapping, config);
-			installed++;
+			try {
+				registerRoute(applicationContext, handlerMapping, config);
+				result.installed++;
+			} catch (RouteConflictException e) {
+				result.conflicts.add(e.getMessage());
+			}
 		}
-		return installed;
+		return result;
+	}
+
+	static final class InstallResult {
+		private int installed;
+		private final List<String> conflicts = new ArrayList<String>();
+
+		int getInstalled() {
+			return installed;
+		}
+
+		List<String> getConflicts() {
+			return conflicts;
+		}
+	}
+
+	static final class RouteConflictException extends RuntimeException {
+		private static final long serialVersionUID = 1L;
+
+		RouteConflictException(String message) {
+			super(message);
+		}
+	}
+
+	/**
+	 * 列出当前 JVM 里由本插件注入、且仍然有效的路由。
+	 */
+	static List<String> describeRoutes() {
+		Set<String> sorted = new java.util.TreeSet<String>();
+		for (Map.Entry<String, RouteRegistration> entry : ROUTES.entrySet()) {
+			RouteRegistration registration = entry.getValue();
+			if (!registration.isStillRegistered()) {
+				ROUTES.remove(entry.getKey(), registration);
+				continue;
+			}
+			sorted.add(registration.describe());
+		}
+		return new ArrayList<String>(sorted);
+	}
+
+	/**
+	 * 撤销指定路由（默认 /arthas/**）。
+	 */
+	static int remove(String routePattern) {
+		String pattern = SpringProxyConfig.normalizeRoute(routePattern);
+		int removed = 0;
+		for (Map.Entry<String, RouteRegistration> entry : new ArrayList<Map.Entry<String, RouteRegistration>>(
+				ROUTES.entrySet())) {
+			RouteRegistration registration = entry.getValue();
+			if (!pattern.equals(registration.getRoutePattern())) {
+				continue;
+			}
+			if (registration.unregister()) {
+				removed++;
+			}
+			ROUTES.remove(entry.getKey(), registration);
+		}
+		return removed;
+	}
+
+	/**
+	 * 撤销本插件注入的全部路由。
+	 */
+	static int removeAll() {
+		int removed = 0;
+		for (Map.Entry<String, RouteRegistration> entry : new ArrayList<Map.Entry<String, RouteRegistration>>(
+				ROUTES.entrySet())) {
+			RouteRegistration registration = entry.getValue();
+			if (registration.unregister()) {
+				removed++;
+			}
+			ROUTES.remove(entry.getKey(), registration);
+		}
+		return removed;
 	}
 
 	static Collection<Object> findApplicationContexts(Instrumentation instrumentation) throws Exception {
@@ -226,10 +306,78 @@ final class SpringHttpProxyInstaller {
 			previous.unregister();
 		}
 
+		String conflictingPattern = findConflictingPattern(handlerMapping, config.getRoutePattern());
+		if (conflictingPattern != null) {
+			throw new RouteConflictException("Route " + config.getRoutePattern()
+					+ " conflicts with an existing Spring MVC mapping (" + conflictingPattern + "). "
+					+ "Choose another --route, or remove the application mapping first.");
+		}
+
 		Method registerMapping = handlerMapping.getClass().getMethod("registerMapping", mappingInfo.getClass(),
 				Object.class, Method.class);
-		registerMapping.invoke(handlerMapping, mappingInfo, handler, handleRequestMethod);
-		ROUTES.put(registrationKey, new RouteRegistration(handlerMapping, mappingInfo));
+		try {
+			registerMapping.invoke(handlerMapping, mappingInfo, handler, handleRequestMethod);
+		} catch (InvocationTargetException e) {
+			Throwable cause = e.getCause() == null ? e : e.getCause();
+			if (cause instanceof IllegalStateException) {
+				throw new RouteConflictException("Route " + config.getRoutePattern()
+						+ " conflicts with an existing Spring MVC mapping (" + cause.getMessage() + "). "
+						+ "Choose another --route, or remove the application mapping first.");
+			}
+			throw e;
+		}
+		ROUTES.put(registrationKey, new RouteRegistration(handlerMapping, mappingInfo, config));
+	}
+
+	/**
+	 * 检查应用自身是否已经占用了同一个路径模式。
+	 * <p>Spring 的 {@code registerMapping} 对完全相同的模式不会报错（两个 mapping 共存、按具体度择优），
+	 * 所以这里自己比对一遍，避免"注入成功但请求被应用原有 handler 抢走"的静默失败。
+	 */
+	private static String findConflictingPattern(Object handlerMapping, String routePattern) throws Exception {
+		Method getHandlerMethods = handlerMapping.getClass().getMethod("getHandlerMethods");
+		Object handlerMethods = getHandlerMethods.invoke(handlerMapping);
+		if (!(handlerMethods instanceof Map)) {
+			return null;
+		}
+		String plainPattern = routePattern.endsWith("/**")
+				? routePattern.substring(0, routePattern.length() - 3)
+				: routePattern;
+		for (Object mappingInfo : ((Map<?, ?>) handlerMethods).keySet()) {
+			for (String existing : extractPatterns(mappingInfo)) {
+				if (existing.equals(routePattern) || existing.equals(plainPattern)) {
+					return existing;
+				}
+			}
+		}
+		return null;
+	}
+
+	private static Set<String> extractPatterns(Object mappingInfo) {
+		Set<String> patterns = new LinkedHashSet<String>();
+		collectPatterns(patterns, mappingInfo, "getPatternsCondition", "getPatterns");
+		collectPatterns(patterns, mappingInfo, "getPathPatternsCondition", "getPatternValues");
+		return patterns;
+	}
+
+	private static void collectPatterns(Set<String> patterns, Object mappingInfo, String conditionGetter,
+			String valuesGetter) {
+		try {
+			Object condition = mappingInfo.getClass().getMethod(conditionGetter).invoke(mappingInfo);
+			if (condition == null) {
+				return;
+			}
+			Object values = condition.getClass().getMethod(valuesGetter).invoke(condition);
+			if (values instanceof Collection) {
+				for (Object value : (Collection<?>) values) {
+					if (value != null) {
+						patterns.add(String.valueOf(value));
+					}
+				}
+			}
+		} catch (Exception ignore) {
+			// 不同 Spring 版本的条件类方法不同，取不到就跳过
+		}
 	}
 
 	private static Object buildRequestMappingInfo(Object handlerMapping, ClassLoader classLoader, String routePattern)
@@ -302,7 +450,7 @@ final class SpringHttpProxyInstaller {
 			return routePattern.endsWith("/**") ? routePattern.substring(0, routePattern.length() - 3) : routePattern;
 		}
 
-		private static String normalizeRoute(String routePattern) {
+		static String normalizeRoute(String routePattern) {
 			String normalized = routePattern == null || routePattern.trim().isEmpty() ? "/arthas/**"
 					: routePattern.trim();
 			if (!normalized.startsWith("/")) {
@@ -318,21 +466,43 @@ final class SpringHttpProxyInstaller {
 	private static final class RouteRegistration {
 		private final Object handlerMapping;
 		private final Object mappingInfo;
+		private final SpringProxyConfig config;
 
-		private RouteRegistration(Object handlerMapping, Object mappingInfo) {
+		private RouteRegistration(Object handlerMapping, Object mappingInfo, SpringProxyConfig config) {
 			this.handlerMapping = handlerMapping;
 			this.mappingInfo = mappingInfo;
+			this.config = config;
 		}
 
-		private void unregister() {
+		private String getRoutePattern() {
+			return config.getRoutePattern();
+		}
+
+		private String describe() {
+			return config.getRoutePattern() + " -> " + config.getTargetHost() + ":" + config.getTargetPort()
+					+ (config.isEncrypt() ? " (AES)" : " (plain)");
+		}
+
+		private boolean unregister() {
 			try {
 				Method unregisterMapping = findUnregisterMappingMethod(handlerMapping);
 				if (unregisterMapping == null) {
-					return;
+					return false;
 				}
 				unregisterMapping.invoke(handlerMapping, mappingInfo);
 			} catch (Exception ignore) {
-				// ignore cleanup failures
+				// ignore cleanup failures, verified below
+			}
+			return !isStillRegistered();
+		}
+
+		private boolean isStillRegistered() {
+			try {
+				Method getHandlerMethods = handlerMapping.getClass().getMethod("getHandlerMethods");
+				Object handlerMethods = getHandlerMethods.invoke(handlerMapping);
+				return handlerMethods instanceof Map && ((Map<?, ?>) handlerMethods).containsKey(mappingInfo);
+			} catch (Exception e) {
+				return true;
 			}
 		}
 

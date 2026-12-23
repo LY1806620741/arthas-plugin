@@ -4,14 +4,14 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#requirements)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#requirements)
-[![Tests](https://img.shields.io/badge/tests-54%20unit%20%2B%2012%20integration-brightgreen.svg)](#regression-tests)
+[![Tests](https://img.shields.io/badge/tests-56%20unit%20%2B%2013%20integration-brightgreen.svg)](#regression-tests)
 [![中文](https://img.shields.io/badge/README-中文-red.svg)](README.zh-CN.md)
 
 An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](https://github.com/alibaba/arthas):
 
 - **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method.
 - **`v-trace`** — inspect the trace context of the current thread and expose it to `mock` as the `#trace` variable. Auto-detects **OpenTelemetry**, **SkyWalking**, and **SLF4J MDC**.
-- **`springboot`** — expose the Arthas HTTP console through your Spring MVC app's own port, optionally AES-encrypted.
+- **`springboot`** — expose the Arthas HTTP console through your Spring MVC app's own port, optionally AES-encrypted. Routes can be listed and removed at runtime, and never silently override your own mappings.
 
 The deliverable is a single jar, `arthas-plugin-0.0.1.jar`, which **patches the official `arthas-core.jar`**.
 
@@ -285,6 +285,38 @@ curl http://127.0.0.1:8080/arthas/
 
 Re-injecting the same route is safe: the old mapping is unregistered first, so you never hit `Ambiguous mapping`.
 
+### Route lifecycle
+
+```text
+springboot --list                       # what this plugin currently serves
+# Injected proxy routes:
+#   /arthas/** -> 127.0.0.1:8563 (plain)
+
+springboot --remove --route /arthas/**  # Removed 1 proxy route(s) for /arthas/**.
+springboot --remove-all                 # Removed 2 proxy route(s).
+```
+
+- **Injection is idempotent**: re-running the same `--route` unregisters the previous mapping before registering the new one
+  (this is why re-injection never throws `Ambiguous mapping`), and the previous registration is dropped from `--list`.
+- **Removal is verified, not fire-and-forget**: after calling `unregisterMapping`, the plugin re-reads
+  `getHandlerMethods()` and only reports `Removed` when the mapping is really gone. Requests to that path then fall
+  back to the application's own handling (usually a 404).
+- **Conflicts are pre-checked**: before registering, the plugin compares the target pattern with every existing
+  `RequestMappingInfo` on that `RequestMappingHandlerMapping`. If the application already owns `/arthas/**`, you get:
+
+  ```text
+  Route /conflict/** conflicts with an existing Spring MVC mapping (/conflict/**). Choose another --route, or remove the application mapping first.
+  ```
+
+  Nothing is registered in that case, so the application's own handler keeps working. (Spring itself would happily
+  register a duplicate pattern and silently shadow your handler, which is exactly what this check prevents.)
+- **Partial failure is reported, not hidden**: if a JVM has several Spring contexts and one of them conflicts,
+  the command still injects the rest and appends the conflict message to the success line.
+
+One honest limitation: the bookkeeping map lives in the Arthas plugin classloader. If you `stop`/detach Arthas
+without `--remove`, the mapping stays in the application and a fresh Arthas session can no longer remove it
+(its own `--list` is empty). Either `--remove` before you quit, or restart the JVM.
+
 With `--encrypt`, requests must be `AES/CBC/PKCS5Padding` ciphertext and responses come back encrypted
 (`Content-Type: text/plain;charset=UTF-8`). A plain browser will not work:
 
@@ -301,8 +333,9 @@ def dec(data: bytes) -> bytes:
     return AES.new(key, AES.MODE_CBC, iv).decrypt(base64.b64decode(data)).rstrip(b" ")
 ```
 
-Known limits: Spring MVC only (no WebFlux), no `--remove` / `--list` yet (restart the JVM to undo),
-buffered (non-streaming) proxying, and symmetric crypto meant for internal tooling rather than a public gateway.
+Known limits: Spring MVC only (no WebFlux); buffered (non-streaming) proxying; symmetric crypto meant for
+internal tooling rather than a public gateway; and if the plugin's bookkeeping is lost (Arthas detached without
+`--remove`), only a JVM restart clears the leftover mapping.
 
 ## Regression tests
 
@@ -311,7 +344,7 @@ mvn -pl arthas-plugin test      # unit tests
 mvn -pl arthas-plugin verify    # artifact-level integration tests (real arthas-bin, real attach, real HTTP)
 ```
 
-Current size: **54 unit tests + 12 integration tests**, all green.
+Current size: **56 unit tests + 13 integration tests**, all green.
 
 The integration tests are not stubs. Each one downloads the real `arthas-bin.zip`, merges the real `arthas-core.jar`,
 attaches to a live Spring Boot / plain Java process, then asserts on real HTTP responses or command output.
@@ -330,6 +363,8 @@ attaches to a live Spring Boot / plain Java process, then asserts on real HTTP r
 | `-v` prints enhanced bytecode | ✓ | ✓ decompiled text appears in command output |
 | `--when` multi-rule routing | ✓ | ✓ two conditional rules + fallback on one method |
 | `--when` + `-b` (return early / rewrite args) | ✓ | ✓ `before-case` returned only for matching trace id |
+| `springboot --list` / `--remove` / `--remove-all` | ✓ | ✓ route removed, path falls back to 404 |
+| Proxy route conflicts with an app mapping | ✓ | ✓ clear error, app's handler untouched |
 | `#trace` / `#this.traceId` inside OGNL | ✓ | ✓ trace id injected into the return value |
 | Unmatched condition falls back to real logic | ✓ | ✓ `origin` returned when nothing matches |
 | `v-trace` availability & `--detect` | ✓ | ✓ real attach, prints variable + detection |
@@ -344,7 +379,7 @@ GitHub Actions runs the same two layers, and **the integration stage uses the bu
 1. `build`: `mvn clean package` (unit tests included) → uploads `arthas-plugin-*.jar` + sha256 as an artifact;
 2. `integration-test`: downloads that artifact into `arthas-plugin/target/`, re-computes and compares the sha256,
    runs `test-compile` + `failsafe:integration-test`, then parses `failsafe-reports` and fails unless there are
-   **≥ 12 test cases, 0 failures, 0 skipped**; reports are uploaded as an artifact;
+   **≥ 13 test cases, 0 failures, 0 skipped**; reports are uploaded as an artifact;
 3. `release` runs only when both jobs succeed.
 
 ## Troubleshooting

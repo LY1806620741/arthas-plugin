@@ -755,6 +755,119 @@ class ArthasBootIntegrationIT {
         }
     }
 
+    @Test
+    @DisplayName("springboot 路由可列出、可撤销，与既有请求映射冲突时明确报错且不覆盖应用映射")
+    void artifactRegressionShouldListRemoveAndRejectConflictingProxyRoute() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-springboot-route-lifecycle-");
+        Path tempDir = artifact.tempDir;
+        Process springBootProcess = null;
+        HttpServer backendServer = null;
+        try {
+            int backendPort = findFreePort();
+            backendServer = startEchoServer(backendPort);
+
+            int appPort = findFreePort();
+            Path springBootLog = tempDir.resolve("route-lifecycle-app.log");
+            springBootProcess = launchSpringBootProxyTargetApp(artifact.moduleDir, springBootLog, appPort);
+            String targetPid = processId(springBootProcess);
+
+            waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/sample"), "sample", Duration.ofSeconds(40));
+            ensureProcessAlive(springBootProcess, springBootLog);
+
+            int telnetPort = findFreePort();
+            String routePattern = "/arthas/lifecycle/**";
+            URL routedUrl = new URL("http://127.0.0.1:" + appPort + "/arthas/lifecycle/api/lifecycle");
+            String installCommand = "springboot --proxy-http --route " + routePattern
+                    + " --target-host 127.0.0.1 --target-port " + backendPort + ";springboot --list";
+            ProcessResult installResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, installCommand,
+                    tempDir.resolve("route-lifecycle-install.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, installResult.exitCode,
+                    () -> "注入或列出路由失败，输出:\n" + installResult.output);
+            Assertions.assertTrue(installResult.output.contains("Route injected successfully: " + routePattern),
+                    () -> "未看到注入成功提示:\n" + installResult.output);
+            Assertions.assertTrue(
+                    installResult.output.contains(routePattern + " -> 127.0.0.1:" + backendPort + " (plain)"),
+                    () -> "--list 未列出注入的路由:\n" + installResult.output);
+            Assertions.assertTrue(waitForHttpText(routedUrl, "GET /api/lifecycle", Duration.ofSeconds(20))
+                            .contains("GET /api/lifecycle"),
+                    "注入后代理未生效");
+
+            ProcessResult conflictResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid,
+                    "springboot --proxy-http --route /conflict/** --target-port " + backendPort,
+                    tempDir.resolve("route-lifecycle-conflict.log"), Duration.ofSeconds(90));
+            Assertions.assertFalse(conflictResult.output.contains("command not found"),
+                    () -> "springboot 命令未生效:\n" + conflictResult.output);
+            Assertions.assertTrue(
+                    conflictResult.output.contains("conflicts with an existing Spring MVC mapping"),
+                    () -> "与既有映射冲突时未给出明确提示:\n" + conflictResult.output);
+            Assertions.assertTrue(waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/conflict/ping"),
+                            "app-route", Duration.ofSeconds(20)).contains("app-route"),
+                    "冲突后应用原有映射被破坏");
+
+            ProcessResult removeResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid,
+                    "springboot --remove --route " + routePattern,
+                    tempDir.resolve("route-lifecycle-remove.log"), Duration.ofSeconds(90));
+            Assertions.assertTrue(removeResult.output.contains("Removed 1 proxy route(s) for " + routePattern),
+                    () -> "撤销路由失败:\n" + removeResult.output);
+            Assertions.assertEquals(404, waitForHttpStatus(routedUrl, 404, Duration.ofSeconds(20)),
+                    "撤销后该路径不应再被转发");
+
+            ProcessResult listAfterRemove = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "springboot --list",
+                    tempDir.resolve("route-lifecycle-list2.log"), Duration.ofSeconds(90));
+            Assertions.assertFalse(listAfterRemove.output.contains(routePattern),
+                    () -> "撤销后 --list 仍在列出该路由:\n" + listAfterRemove.output);
+
+            ProcessResult removeAllResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "springboot --remove-all",
+                    tempDir.resolve("route-lifecycle-remove-all.log"), Duration.ofSeconds(90));
+            Assertions.assertTrue(removeAllResult.output.contains("Removed")
+                            || removeAllResult.output.contains("No injected proxy routes."),
+                    () -> "--remove-all 输出不符合预期:\n" + removeAllResult.output);
+
+            ProcessResult stopResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "stop", tempDir.resolve("route-lifecycle-stop.log"),
+                    Duration.ofSeconds(60));
+            Assertions.assertEquals(0, stopResult.exitCode,
+                    () -> "stop 命令执行失败，输出:\n" + stopResult.output);
+        } finally {
+            if (backendServer != null) {
+                backendServer.stop(0);
+            }
+            destroyProcess(springBootProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
+    private static int waitForHttpStatus(URL url, int expectedStatus, Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        int lastStatus = -1;
+        while (System.nanoTime() < deadline) {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setConnectTimeout(2000);
+                connection.setReadTimeout(2000);
+                connection.setRequestMethod("GET");
+                lastStatus = connection.getResponseCode();
+                if (lastStatus == expectedStatus) {
+                    return lastStatus;
+                }
+            } catch (Exception ignore) {
+                lastStatus = -1;
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                }
+            }
+            Thread.sleep(200L);
+        }
+        return lastStatus;
+    }
+
     private static PreparedArtifact prepareEnhancedArtifact(String tempDirPrefix) throws Exception {
         Path moduleDir = moduleDir();
         Path targetDir = moduleDir.resolve("target");

@@ -9,6 +9,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.slf4j.MDC;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
@@ -118,6 +119,12 @@ public class ArthasSpringBootProxyTargetApp {
         @ResponseBody
         public ResponseEntity<Animal> animal() {
             return new ResponseEntity<Animal>(animalService.loadAnimal(), HttpStatus.OK);
+        }
+
+        @RequestMapping("/conflict/**")
+        @ResponseBody
+        public ResponseEntity<String> conflict() {
+            return new ResponseEntity<String>("app-route", HttpStatus.OK);
         }
 
         @GetMapping("/mock/trace/value")

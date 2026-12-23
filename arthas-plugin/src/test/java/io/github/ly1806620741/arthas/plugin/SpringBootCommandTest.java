@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import com.taobao.arthas.core.shell.command.CommandProcess;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -84,6 +85,86 @@ class SpringBootCommandTest {
         Assertions.assertEquals(HttpStatus.OK.value(), connection.getResponseCode());
         String body = new String(readAllBytes(connection.getInputStream()), StandardCharsets.UTF_8);
         Assertions.assertTrue(body.contains("GET /api/idempotent"), body);
+    }
+
+    @Test
+    @DisplayName("冲突路由不会覆盖应用原有映射，并给出可读错误")
+    void conflictingRouteShouldFailWithoutTouchingApplicationMapping() throws Exception {
+        SpringBootCommand command = new SpringBootCommand();
+        command.setProxyHttp(true);
+        command.setRoutePattern("/conflict/**");
+        command.setTargetPort(targetPort);
+
+        CommandProcess process = Mockito.mock(CommandProcess.class);
+        command.process(process);
+        Mockito.verify(process).end(Mockito.eq(-1),
+                Mockito.contains("conflicts with an existing Spring MVC mapping"));
+
+        HttpURLConnection connection = (HttpURLConnection) new URL(
+                "http://127.0.0.1:" + appPort + "/conflict/ping").openConnection();
+        connection.setRequestMethod("GET");
+        Assertions.assertEquals(HttpStatus.OK.value(), connection.getResponseCode(),
+                "应用原有映射应保持不变");
+        String body = new String(readAllBytes(connection.getInputStream()), StandardCharsets.UTF_8);
+        Assertions.assertTrue(body.contains("app-route"), body);
+    }
+
+    @Test
+    @DisplayName("springboot --list 能看到已注入路由，--remove 能干净撤销")
+    void listAndRemoveShouldTrackInjectedRoutes() throws Exception {
+        SpringBootCommand installCommand = new SpringBootCommand();
+        installCommand.setProxyHttp(true);
+        installCommand.setRoutePattern("/arthas/removable/**");
+        installCommand.setTargetPort(targetPort);
+        CommandProcess installProcess = Mockito.mock(CommandProcess.class);
+        installCommand.process(installProcess);
+        Mockito.verify(installProcess).end(Mockito.eq(0),
+                Mockito.contains("Route injected successfully: /arthas/removable/**"));
+
+        URL routedUrl = new URL("http://127.0.0.1:" + appPort + "/arthas/removable/api/removable");
+        HttpURLConnection routed = (HttpURLConnection) routedUrl.openConnection();
+        Assertions.assertEquals(HttpStatus.OK.value(), routed.getResponseCode());
+
+        SpringBootCommand listCommand = new SpringBootCommand();
+        listCommand.setListRoutes(true);
+        CommandProcess listProcess = Mockito.mock(CommandProcess.class);
+        listCommand.process(listProcess);
+        ArgumentCaptor<com.taobao.arthas.core.command.model.ResultModel> resultCaptor =
+                ArgumentCaptor.forClass(com.taobao.arthas.core.command.model.ResultModel.class);
+        Mockito.verify(listProcess, Mockito.atLeastOnce()).appendResult(resultCaptor.capture());
+        String listed = resultCaptor.getAllValues().stream()
+                .filter(value -> value instanceof com.taobao.arthas.core.command.model.EchoModel)
+                .map(value -> ((com.taobao.arthas.core.command.model.EchoModel) value).getContent())
+                .reduce("", String::concat);
+        Assertions.assertTrue(listed.contains("/arthas/removable/** -> 127.0.0.1:" + targetPort + " (plain)"),
+                "list 未列出已注入路由: " + listed);
+
+        SpringBootCommand removeCommand = new SpringBootCommand();
+        removeCommand.setRemove(true);
+        removeCommand.setRoutePattern("/arthas/removable/**");
+        CommandProcess removeProcess = Mockito.mock(CommandProcess.class);
+        removeCommand.process(removeProcess);
+        Mockito.verify(removeProcess).end(Mockito.eq(0),
+                Mockito.contains("Removed 1 proxy route(s) for /arthas/removable/**"));
+
+        HttpURLConnection removed = (HttpURLConnection) routedUrl.openConnection();
+        removed.setRequestMethod("GET");
+        Assertions.assertEquals(HttpStatus.NOT_FOUND.value(), removed.getResponseCode(),
+                "撤销后该路径不应再被转发");
+
+        SpringBootCommand listAgain = new SpringBootCommand();
+        listAgain.setListRoutes(true);
+        CommandProcess listAgainProcess = Mockito.mock(CommandProcess.class);
+        listAgain.process(listAgainProcess);
+        ArgumentCaptor<com.taobao.arthas.core.command.model.ResultModel> secondCaptor =
+                ArgumentCaptor.forClass(com.taobao.arthas.core.command.model.ResultModel.class);
+        Mockito.verify(listAgainProcess, Mockito.atLeastOnce()).appendResult(secondCaptor.capture());
+        String listedAgain = secondCaptor.getAllValues().stream()
+                .filter(value -> value instanceof com.taobao.arthas.core.command.model.EchoModel)
+                .map(value -> ((com.taobao.arthas.core.command.model.EchoModel) value).getContent())
+                .reduce("", String::concat);
+        Assertions.assertFalse(listedAgain.contains("/arthas/removable/**"),
+                "撤销后 list 不应再列出该路由: " + listedAgain);
     }
 
     @BeforeAll

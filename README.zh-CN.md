@@ -4,14 +4,14 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#环境要求)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#环境要求)
-[![测试](https://img.shields.io/badge/tests-54%20%E5%8D%95%E6%B5%8B%20%2B%2012%20%E9%9B%86%E6%88%90-brightgreen.svg)](#回归测试)
+[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2013%20%E9%9B%86%E6%88%90-brightgreen.svg)](#回归测试)
 [![English](https://img.shields.io/badge/README-English-blue.svg)](README.md)
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
 
 - **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。
 - **`v-trace`**：探测当前线程的链路上下文，并把它暴露成 `mock` 的 `#trace` 变量。自动适配 **OpenTelemetry**、**SkyWalking**、**SLF4J MDC**。
-- **`springboot`**：把 Arthas 的 HTTP 控制台通过 Spring MVC 应用自己的端口代理出来，可选 AES 加密。
+- **`springboot`**：把 Arthas 的 HTTP 控制台通过 Spring MVC 应用自己的端口代理出来，可选 AES 加密；路由可运行时列出 / 撤销，且不会静默覆盖应用自己的映射。
 
 交付物只有一个 jar：`arthas-plugin-0.0.1.jar`，作用是**增强官方 `arthas-core.jar`**。
 
@@ -284,6 +284,35 @@ curl http://127.0.0.1:8080/arthas/
 
 重复注入同一条路由是安全的：会先反注册旧路由再注入，不会报 `Ambiguous mapping`。
 
+### 路由生命周期
+
+```text
+springboot --list                       # 当前由本插件注入的路由
+# Injected proxy routes:
+#   /arthas/** -> 127.0.0.1:8563 (plain)
+
+springboot --remove --route /arthas/**  # Removed 1 proxy route(s) for /arthas/**.
+springboot --remove-all                 # Removed 2 proxy route(s).
+```
+
+- **注入是幂等的**：同一 `--route` 重复执行会先反注册旧映射再注册新的（所以永远不会出现 `Ambiguous mapping`），
+  旧路由也会从 `--list` 里消失。
+- **撤离是校验过的，不是"发了就算"**：调完 `unregisterMapping` 会重新读 `getHandlerMethods()`，只有映射真的不在了
+  才报 `Removed`；撤销之后该路径回落到应用自己的处理逻辑（通常是 404）。
+- **冲突是提前检查的**：注册前会把这个路径和目标 `RequestMappingHandlerMapping` 上所有已有 `RequestMappingInfo`
+  逐一比对。如果应用自己已经占用 `/arthas/**`，会直接返回：
+
+  ```text
+  Route /conflict/** conflicts with an existing Spring MVC mapping (/conflict/**). Choose another --route, or remove the application mapping first.
+  ```
+
+  这种情况下一律不注册，应用原有 handler 继续正常工作。（Spring 自己允许注册重复模式并静默覆盖你的 handler，
+  这个前置检查就是为了堵住这个坑。）
+- **部分失败会明说**：一个 JVM 里有多个 Spring 上下文时，若其中一个冲突，其余仍会注入，并把这句冲突信息附在成功行后面。
+
+一个必须说明的边界：路由台账保存在 Arthas 插件自己的 ClassLoader 里。如果没执行 `--remove` 就 `stop`/断开 Arthas，
+映射仍留在应用里，而新起的 Arthas 会话台账是空的，也就无法再撤掉它——退出前先 `--remove`，或者重启 JVM。
+
 `--encrypt` 模式下**请求体必须是密文，响应体也会加密**，`Content-Type` 被改成 `text/plain;charset=UTF-8`，
 浏览器直接打开不可用，需要自己的客户端加解密：
 
@@ -300,8 +329,8 @@ def dec(data: bytes) -> bytes:
     return AES.new(key, AES.MODE_CBC, iv).decrypt(base64.b64decode(data)).rstrip(b" ")
 ```
 
-已知边界：只支持 Spring MVC（不支持 WebFlux）；没有 `--remove` / `--list`（撤销只能重启 JVM）；
-转发是整包缓冲（非流式）；对称加密适合内部工具，不适合当公网网关。
+已知边界：只支持 Spring MVC（不支持 WebFlux）；转发是整包缓冲（非流式）；对称加密适合内部工具，
+不适合当公网网关；如果插件台账丢失（没 `--remove` 就断开 Arthas），残留映射只能靠重启 JVM 清除。
 
 ## 回归测试
 
@@ -310,7 +339,7 @@ mvn -pl arthas-plugin test      # 单测
 mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、真实 attach、真实 HTTP）
 ```
 
-当前规模：**54 个单测 + 12 个集成测试**，全部通过。
+当前规模：**56 个单测 + 13 个集成测试**，全部通过。
 
 集成测试不是打桩：每个用例都会真的下载官方 `arthas-bin.zip`、真实合并 `arthas-core.jar`、真实 attach 到
 运行中的 Spring Boot / 普通 Java 进程，再用真实 HTTP 响应或命令输出做断言。
@@ -329,6 +358,8 @@ mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、�
 | `-v` 打印增强字节码 | ✓ | ✓ 反编译内容出现在命令输出里 |
 | `--when` 多规则分流 | ✓ | ✓ 同一方法两条条件规则 + 兜底 |
 | `--when` + `-b`（直接返回 / 改入参） | ✓ | ✓ 只有命中 traceId 时才返回 `before-case` |
+| `springboot --list` / `--remove` / `--remove-all` | ✓ | ✓ 撤销后该路径回落 404 |
+| 代理路由与应用既有映射冲突 | ✓ | ✓ 明确报错，应用 handler 不受影响 |
 | `#trace` / `#this.traceId` 参与 OGNL | ✓ | ✓ traceId 被写进返回值 |
 | 条件全部不命中回真实逻辑 | ✓ | ✓ 未匹配时返回 `origin` |
 | `v-trace` 命令可用性与 `--detect` | ✓ | ✓ 真实 attach，输出变量与探测结果 |
@@ -343,7 +374,7 @@ GitHub Actions 也分两层跑，且**集成测试用的是构建出来的 jar �
 1. `build` job：`mvn clean package`（含单测）→ 产出 `arthas-plugin-*.jar` + sha256，上传为 artifact；
 2. `integration-test` job：下载上一步的 jar → 放进 `arthas-plugin/target/` → 重算并比对 sha256 →
    `test-compile` + `failsafe:integration-test`（真实增强 `arthas-core.jar`、真实 attach、真实 HTTP 断言）→
-   解析 `failsafe-reports` 并**强制校验至少 12 个用例、0 失败 0 跳过**，报告作为 artifact 上传；
+   解析 `failsafe-reports` 并**强制校验至少 13 个用例、0 失败 0 跳过**，报告作为 artifact 上传；
 3. `release` job 依赖前两个 job 成功才会发布。
 
 ## 排错表
