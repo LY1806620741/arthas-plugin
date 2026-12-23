@@ -842,6 +842,96 @@ class ArthasBootIntegrationIT {
         }
     }
 
+    @Test
+    @DisplayName("同一次真机会话里 mock 与 Arthas 原生 watch/trace 串联：watch 看到 mock 值，trace 看到 mock advice")
+    void artifactRegressionShouldChainMockWithWatchAndTrace() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-mock-watch-chain-");
+        Path tempDir = artifact.tempDir;
+        Process springBootProcess = null;
+        try {
+            int appPort = findFreePort();
+            Path appLog = tempDir.resolve("chain-app.log");
+            springBootProcess = launchSpringBootProxyTargetApp(artifact.moduleDir, appLog, appPort);
+            String targetPid = processId(springBootProcess);
+            waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/sample"), "sample", Duration.ofSeconds(40));
+            ensureProcessAlive(springBootProcess, appLog);
+
+            int telnetPort = findFreePort();
+            String traceTarget = ArthasSpringBootProxyTargetApp.TraceTarget.class.getName();
+            URL endpoint = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=chain");
+            String installCommand = "options strict false;"
+                    + "mock " + traceTarget + " value -a '#this.returnObj=new java.lang.String(\"mocked\")';"
+                    + "v-trace --detect;mock --list";
+            ProcessResult installResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, installCommand,
+                    tempDir.resolve("chain-install.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, installResult.exitCode,
+                    () -> "安装 mock 失败，输出:\n" + installResult.output);
+            Assertions.assertTrue(installResult.output.contains("#trace"),
+                    () -> "v-trace 未在同一会话中输出变量说明:\n" + installResult.output);
+            Assertions.assertTrue(waitForHttpText(endpoint, "mocked", Duration.ofSeconds(20)).contains("mocked"),
+                    "mock 未生效");
+
+            Thread watchTrigger = new Thread(() -> triggerAfterDelay(endpoint, 1, 4000L));
+            watchTrigger.start();
+            ProcessResult watchResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid,
+                    "watch " + traceTarget + " value '{params, returnObj}' -x 2 -n 1",
+                    tempDir.resolve("chain-watch.log"), Duration.ofSeconds(90));
+            watchTrigger.join();
+            Assertions.assertEquals(0, watchResult.exitCode,
+                    () -> "watch 在同一会话中执行失败，输出:\n" + watchResult.output);
+            Assertions.assertTrue(watchResult.output.contains("Affect(class count: 1 , method count: 1)"),
+                    () -> "watch 未成功增强目标方法，输出:\n" + watchResult.output);
+            Assertions.assertTrue(watchResult.output.contains("@String[mocked]"),
+                    () -> "watch 未观察到 mock 之后的返回值，说明 mock 与 watch 未能串联:\n" + watchResult.output);
+
+            Thread traceTrigger = new Thread(() -> triggerAfterDelay(endpoint, 1, 4000L));
+            traceTrigger.start();
+            ProcessResult traceResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "trace " + traceTarget + " value -n 1",
+                    tempDir.resolve("chain-trace.log"), Duration.ofSeconds(90));
+            traceTrigger.join();
+            Assertions.assertEquals(0, traceResult.exitCode,
+                    () -> "trace 在同一会话中执行失败，输出:\n" + traceResult.output);
+            Assertions.assertTrue(traceResult.output.contains("OgnlMockAdvice:invoke()"),
+                    () -> "trace 调用树里没有 mock advice，说明两套增强互相覆盖:\n" + traceResult.output);
+            Assertions.assertTrue(traceResult.output.contains("OgnlMockAdvice:complete()"),
+                    () -> "trace 调用树里没有 mock 的出口 advice:\n" + traceResult.output);
+
+            ProcessResult listResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "mock --list",
+                    tempDir.resolve("chain-list.log"), Duration.ofSeconds(60));
+            Assertions.assertTrue(listResult.output.contains(traceTarget + "#value"),
+                    () -> "mock --list 在 watch/trace 之后丢失了规则:\n" + listResult.output);
+        } finally {
+            destroyProcess(springBootProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
+    private static void triggerAfterDelay(URL url, int times, long delayMillis) {
+        try {
+            Thread.sleep(delayMillis);
+            for (int i = 0; i < times; i++) {
+                HttpURLConnection connection = null;
+                try {
+                    connection = (HttpURLConnection) url.openConnection();
+                    connection.setConnectTimeout(2000);
+                    connection.setReadTimeout(2000);
+                    connection.getResponseCode();
+                } finally {
+                    if (connection != null) {
+                        connection.disconnect();
+                    }
+                }
+                Thread.sleep(300L);
+            }
+        } catch (Exception ignore) {
+            // 断言由 watch/trace 的输出负责，这里只负责触发
+        }
+    }
+
     private static int waitForHttpStatus(URL url, int expectedStatus, Duration timeout) throws Exception {
         long deadline = System.nanoTime() + timeout.toNanos();
         int lastStatus = -1;

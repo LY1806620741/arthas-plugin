@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#requirements)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#requirements)
-[![Tests](https://img.shields.io/badge/tests-56%20unit%20%2B%2013%20integration-brightgreen.svg)](#regression-tests)
+[![Tests](https://img.shields.io/badge/tests-56%20unit%20%2B%2014%20integration-brightgreen.svg)](#regression-tests)
 [![中文](https://img.shields.io/badge/README-中文-red.svg)](README.zh-CN.md)
 
 An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](https://github.com/alibaba/arthas):
@@ -15,7 +15,7 @@ An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](ht
 
 The deliverable is a single jar, `arthas-plugin-0.0.1.jar`, which **patches the official `arthas-core.jar`**.
 
-> 中文说明：[README.zh-CN.md](README.zh-CN.md)
+> 中文说明：[README.zh-CN.md](README.zh-CN.md) · **Docs site: <https://ly1806620741.github.io/arthas-plugin/>** · **Runnable demo: [`demo/springboot-demo`](demo/springboot-demo)**
 
 ## Contents
 
@@ -174,13 +174,12 @@ mock variable : #trace / #traceId  ->  OgnlContext.traceId
 usage         : mock <class> <method> --when '#trace.startsWith("aaaa")' -a '#this.returnObj=...'
 usage         : mock <class> <method> -a '#this.returnObj=#this.traceId'
 note          : 同一个方法的 --when 规则按注册顺序匹配，第一个命中的规则生效；不带 --when 的规则作为兜底
-trace adapter detection
-  enabled        : true
-  MDC(slf4j)     : available, keys=[traceId, requestId, ...]
-  mdc key        : traceId
-  OpenTelemetry  : not detected
-  SkyWalking     : not detected
-  resolved       : 4bf92f3577b34da6a3ce929d0e0e4736 (source=mdc:traceId)
+enabled       : true
+mdc key       : <auto>
+MDC(slf4j)    : available, keys=[traceId]
+OpenTelemetry : not found
+SkyWalking    : not found
+resolved      : 4bf92f3577b34da6a3ce929d0e0e4736 (source=mdc:traceId)
 ```
 
 Resolution order: an explicit override → **MDC** (`traceId`, `trace_id`, `traceid`, `tid`, `trace-id`,
@@ -344,7 +343,7 @@ mvn -pl arthas-plugin test      # unit tests
 mvn -pl arthas-plugin verify    # artifact-level integration tests (real arthas-bin, real attach, real HTTP)
 ```
 
-Current size: **56 unit tests + 13 integration tests**, all green.
+Current size: **56 unit tests + 14 integration tests**, all green.
 
 The integration tests are not stubs. Each one downloads the real `arthas-bin.zip`, merges the real `arthas-core.jar`,
 attaches to a live Spring Boot / plain Java process, then asserts on real HTTP responses or command output.
@@ -365,6 +364,7 @@ attaches to a live Spring Boot / plain Java process, then asserts on real HTTP r
 | `--when` + `-b` (return early / rewrite args) | ✓ | ✓ `before-case` returned only for matching trace id |
 | `springboot --list` / `--remove` / `--remove-all` | ✓ | ✓ route removed, path falls back to 404 |
 | Proxy route conflicts with an app mapping | ✓ | ✓ clear error, app's handler untouched |
+| `mock` + native `watch` / `trace` in one session | - | ✓ `watch` prints `@String[mocked]`, `trace` shows `OgnlMockAdvice` |
 | `#trace` / `#this.traceId` inside OGNL | ✓ | ✓ trace id injected into the return value |
 | Unmatched condition falls back to real logic | ✓ | ✓ `origin` returned when nothing matches |
 | `v-trace` availability & `--detect` | ✓ | ✓ real attach, prints variable + detection |
@@ -379,7 +379,7 @@ GitHub Actions runs the same two layers, and **the integration stage uses the bu
 1. `build`: `mvn clean package` (unit tests included) → uploads `arthas-plugin-*.jar` + sha256 as an artifact;
 2. `integration-test`: downloads that artifact into `arthas-plugin/target/`, re-computes and compares the sha256,
    runs `test-compile` + `failsafe:integration-test`, then parses `failsafe-reports` and fails unless there are
-   **≥ 13 test cases, 0 failures, 0 skipped**; reports are uploaded as an artifact;
+   **≥ 14 test cases, 0 failures, 0 skipped**; reports are uploaded as an artifact;
 3. `release` runs only when both jobs succeed.
 
 ## Troubleshooting

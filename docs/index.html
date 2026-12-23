@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>arthas-plugin — mock, v-trace, springboot for Arthas 4.1.7</title>
+<meta name="description" content="An Arthas 4.1.7 enhancement pack: mock any method at runtime, route mocks by trace id, and expose the Arthas console through your Spring MVC port.">
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#9198a1;
+    --accent:#f78166; --green:#3fb950; --blue:#58a6ff; --mono:ui-monospace,SFMono-Regular,SF Mono,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+  a{color:var(--blue);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:960px;margin:0 auto;padding:0 24px}
+  header{border-bottom:1px solid var(--border);background:rgba(13,17,23,.9);position:sticky;top:0;backdrop-filter:blur(6px);z-index:5}
+  header .wrap{display:flex;align-items:center;justify-content:space-between;height:56px}
+  header .brand{font-family:var(--mono);font-weight:600}
+  header nav a{margin-left:18px;color:var(--muted);font-size:14px}
+  header nav a:hover{color:var(--fg)}
+  .hero{padding:56px 0 24px}
+  h1{font-size:40px;line-height:1.2;margin:0 0 12px;letter-spacing:-.5px}
+  .tag{color:var(--muted);font-size:18px;max-width:720px}
+  .badges img{height:20px;margin:14px 8px 0 0;vertical-align:middle}
+  h2{font-size:26px;margin:48px 0 8px}
+  h3{font-size:18px;margin:28px 0 6px}
+  p{color:#c9d1d9}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:18px 0}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px}
+  .card h4{margin:0 0 6px;font-size:15px}
+  .card p{margin:0;font-size:14px;color:var(--muted)}
+  pre{background:#010409;border:1px solid var(--border);border-radius:10px;padding:14px 16px;overflow:auto;
+      font-family:var(--mono);font-size:13px;line-height:1.55;color:#d1d9e0}
+  pre .c{color:#7ee787}
+  pre .p{color:#79c0ff}
+  pre .o{color:#9198a1}
+  code{font-family:var(--mono);font-size:13px;background:#1f242c;border:1px solid var(--border);border-radius:5px;padding:1px 5px}
+  .note{border-left:3px solid var(--accent);background:#1c1410;padding:10px 14px;border-radius:0 8px 8px 0;color:#e6d3cb;font-size:14px}
+  table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px}
+  th,td{border:1px solid var(--border);padding:8px 10px;text-align:left}
+  th{background:var(--panel);color:var(--muted);font-weight:600}
+  footer{border-top:1px solid var(--border);margin-top:56px;padding:24px 0 48px;color:var(--muted);font-size:14px}
+  .cta{display:inline-block;margin:16px 10px 0 0;padding:9px 16px;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:var(--fg)}
+  .cta.primary{background:#238636;border-color:#2ea043;color:#fff}
+  .cta:hover{text-decoration:none;filter:brightness(1.1)}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <span class="brand">arthas-plugin</span>
+    <nav>
+      <a href="#mock">mock</a>
+      <a href="#trace">--when + #trace</a>
+      <a href="#springboot">springboot</a>
+      <a href="#chain">chain</a>
+      <a href="zh.html">中文</a>
+      <a href="https://github.com/LY1806620741/arthas-plugin">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <h1>Change a running JVM, then put it back.</h1>
+    <p class="tag">
+      An <strong>Arthas 4.1.7 enhancement pack</strong> that adds three commands to
+      <a href="https://github.com/alibaba/arthas">Arthas</a>: <code>mock</code> (rewrite returns, throw, rewrite args —
+      with per-trace-id routing), <code>v-trace</code> (auto-detect OpenTelemetry / SkyWalking / SLF4J MDC), and
+      <code>springboot</code> (expose the Arthas console through your own Spring MVC port, and remove it again).
+    </p>
+    <div class="badges">
+      <a href="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml"><img alt="build" src="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml/badge.svg"></a>
+      <img alt="tests" src="https://img.shields.io/badge/tests-56%20unit%20%2B%2014%20integration-brightgreen.svg">
+      <img alt="java" src="https://img.shields.io/badge/Java-8%2B-blue.svg">
+      <img alt="arthas" src="https://img.shields.io/badge/Arthas-4.1.7-orange.svg">
+    </div>
+    <a class="cta primary" href="#quickstart">Quick start</a>
+    <a class="cta" href="https://github.com/LY1806620741/arthas-plugin">Source</a>
+    <a class="cta" href="https://github.com/LY1806620741/arthas-plugin/tree/master/demo/springboot-demo">Demo app</a>
+  </section>
+
+  <section class="grid">
+    <div class="card"><h4>mock</h4><p>Return a fake value, throw a fake exception, or rewrite arguments. No restart, no redeploy.</p></div>
+    <div class="card"><h4>mock --when</h4><p>Route by trace id or any OGNL condition. Many rules per method; first match wins, no match runs the real body.</p></div>
+    <div class="card"><h4>v-trace</h4><p>Finds the current trace id from MDC / OpenTelemetry / SkyWalking and exposes it as <code>#trace</code>.</p></div>
+    <div class="card"><h4>springboot</h4><p>Injects <code>/arthas/**</code> into your Spring MVC app. List it, remove it, never clobber your own mapping.</p></div>
+  </section>
+
+  <h2 id="quickstart">Quick start</h2>
+  <pre><span class="o"># 1. unpack a stock arthas-bin.zip</span>
+unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
+
+<span class="o"># 2. patch arthas-core.jar (original kept as arthas-core.jar.bak)</span>
+java -jar /path/to/arthas-plugin-0.0.1.jar
+
+<span class="o"># 3. attach as usual, then disable strict mode for OGNL</span>
+./as.sh
+<span class="p">[arthas@2371]$</span> options strict false</pre>
+
+  <h2 id="mock">Demo 1 — fake a return value</h2>
+  <p>With the <a href="https://github.com/LY1806620741/arthas-plugin/tree/master/demo/springboot-demo">demo app</a>, <code>curl :8080/order/1</code> returns <code>REAL-1</code>. Fake it in one line:</p>
+  <pre><span class="p">[arthas@2371]$</span> mock demo.DemoApplication$OrderService load \
+      -b '#this.returnObj=new demo.DemoApplication$Order(1L,"MOCK-1",0.01)'
+<span class="c">Affect(class count: 0 , method count: 0) cost in 120 ms, listenerId: 0</span>
+<span class="c">OK</span>
+
+<span class="o"># body never runs — the mapper is never called</span>
+curl -s localhost:8080/order/1
+<span class="c">{"id":1,"no":"MOCK-1","amount":0.01}</span></pre>
+  <p>Want the real logic to run and only the result replaced? Use <code>-a</code> instead of <code>-b</code>.</p>
+
+  <h2 id="trace">Demo 2 — different answers for different trace ids</h2>
+  <p>Ask the JVM where trace ids live, then install two conditional rules on the same method:</p>
+  <pre><span class="p">[arthas@2371]$</span> v-trace --detect
+mock variable : #trace / #traceId  -&gt;  OgnlContext.traceId
+usage         : mock &lt;class&gt; &lt;method&gt; --when '#trace.startsWith("aaaa")' -a '#this.returnObj=...'
+usage         : mock &lt;class&gt; &lt;method&gt; -a '#this.returnObj=#this.traceId'
+note          : 同一个方法的 --when 规则按注册顺序匹配，第一个命中的规则生效；不带 --when 的规则作为兜底
+
+enabled       : true
+mdc key       : &lt;auto&gt;
+MDC(slf4j)    : available, keys=[]
+OpenTelemetry : not found
+SkyWalking    : not found
+resolved      : &lt;none&gt;
+
+<span class="c">OK</span>
+
+<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --when '#trace.startsWith("aaaa")' -a '#this.returnObj=new java.lang.String("VIP")'
+<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --when '#trace.startsWith("bbbb")' -a '#this.returnObj=new java.lang.String("EMPTY")'
+<span class="p">[arthas@2371]$</span> mock --list
+<span class="c">Active mocks:</span>
+...TraceTarget#value[rule 1/2] [when=#trace.startsWith("aaaa"), before=null, after=#this.returnObj=new java.lang.String("VIP"), json=null, exception=null, strict=false]
+...TraceTarget#value[rule 2/2] [when=#trace.startsWith("bbbb"), before=null, after=#this.returnObj=new java.lang.String("EMPTY"), json=null, exception=null, strict=false]</pre>
+  <div class="note">
+    Captured from a real attach (<code>mvn verify</code> artifact run). Both rules coexist;
+    requests whose trace id matches neither condition execute the original method body untouched.
+  </div>
+
+  <h2 id="springboot">Demo 3 — expose, list, remove the console route</h2>
+  <pre><span class="p">[arthas@2371]$</span> springboot --proxy-http --route /arthas/demo/** --target-port 8563
+<span class="c">Route injected successfully: /arthas/demo/** -&gt; 127.0.0.1:8563</span>
+
+<span class="p">[arthas@2371]$</span> springboot --list
+<span class="c">Injected proxy routes:</span>
+  /arthas/demo/** -&gt; 127.0.0.1:8563 (plain)
+
+<span class="c">Total: 1</span>
+
+<span class="p">[arthas@2371]$</span> springboot --remove --route /arthas/demo/**
+<span class="c">Removed 1 proxy route(s) for /arthas/demo/**.</span></pre>
+  <table>
+    <tr><th>Situation</th><th>Behaviour</th></tr>
+    <tr><td>Same route injected twice</td><td>Old mapping unregistered first → no <code>Ambiguous mapping</code></td></tr>
+    <tr><td>Route already used by your app</td><td>Rejected before registering; your handler keeps working</td></tr>
+    <tr><td><code>--remove</code></td><td>Unregister verified via <code>getHandlerMethods()</code>; path falls back to 404</td></tr>
+    <tr><td>Arthas detached without <code>--remove</code></td><td>Leftover mapping can only be cleared by a JVM restart</td></tr>
+  </table>
+
+  <h2 id="chain">Demo 4 — mock and native Arthas in the same session</h2>
+  <p>Mock installed, then <code>watch</code> on the very same method — it sees the mocked value:</p>
+  <pre><span class="p">[arthas@1360]$</span> watch ...TraceTarget value '{params, returnObj}' -x 2 -n 1
+Press Q or Ctrl+C to abort.
+<span class="c">Affect(class count: 1 , method count: 1) cost in 85 ms, listenerId: 1</span>
+method=...TraceTarget.value location=AtExit
+ts=2026-12-23 11:30:25.656; [cost=2.006726ms] result=@ArrayList[
+    @Object[][isEmpty=true;size=0],
+    @String[mocked],
+]</pre>
+  <p>And <code>trace</code> shows the mock advice right inside the call tree:</p>
+  <pre><span class="p">[arthas@1360]$</span> trace ...TraceTarget value -n 1
+`---ts=2026-12-23 11:30:31.215;thread_name=http-nio-34909-exec-9;id=25;is_daemon=true;priority=5;...
+    `---[1.506902ms] ...ArthasSpringBootProxyTargetApp$TraceTarget:value()
+        +---[12.24% 0.184504ms ] ...MockCommand$OgnlMockAdvice:invoke()
+        +---[65.10% 0.98104ms ] ...MockCommand$OgnlMockAdvice:complete() #146
+        `---[0.45% 0.00679ms ] ...OgnlMockAdvice$Completion:getReturnValue() #146</pre>
+  <div class="note">
+    Both outputs are captured from the integration test <code>artifactRegressionShouldChainMockWithWatchAndTrace</code>:
+    mock → HTTP request → <code>watch</code> sees <code>@String[mocked]</code> → <code>trace</code> sees the mock advice.
+    Two enhancement paths (ASM retransform + Arthas advice) coexist instead of overwriting each other.
+  </div>
+
+  <h2 id="verified">How this is verified</h2>
+  <p>
+    <strong>56 unit tests + 14 integration tests.</strong> The integration tests are not stubs: the CI job downloads
+    the built <code>arthas-plugin-*.jar</code>, verifies its sha256, unpacks the real <code>arthas-bin.zip</code>,
+    merges <code>arthas-core.jar</code>, attaches to a live Spring Boot process, and asserts on real HTTP responses and
+    real command output. The job fails if fewer than 14 cases run, or if any is skipped.
+  </p>
+  <table>
+    <tr><th>Scenario</th><th>Real attach</th></tr>
+    <tr><td><code>-b</code> / <code>-a</code> / <code>-e</code> / <code>-j</code></td><td>✓ response or 500 changes</td></tr>
+    <tr><td><code>--when</code> multi-rule routing by trace id</td><td>✓ VIP / EMPTY / original</td></tr>
+    <tr><td><code>v-trace --detect</code></td><td>✓ prints adapters and resolved id</td></tr>
+    <tr><td><code>springboot --proxy-http</code> + AES</td><td>✓ forwards and decrypts</td></tr>
+    <tr><td><code>springboot --list</code> / <code>--remove</code></td><td>✓ 404 after removal</td></tr>
+    <tr><td>Route conflicts with app mapping</td><td>✓ rejected, app handler intact</td></tr>
+    <tr><td>mock + <code>watch</code> + <code>trace</code> chain</td><td>✓ mocked value and advice observed</td></tr>
+  </table>
+
+  <h2 id="run-demo">Run the demo app locally</h2>
+  <pre>git clone https://github.com/LY1806620741/arthas-plugin.git
+cd arthas-plugin
+mvn -f demo/springboot-demo/pom.xml spring-boot:run
+
+<span class="o"># then attach Arthas (patched) to that JVM and replay the demos above</span>
+curl -s 'localhost:8080/order/1' -H 'X-Trace-Id: aaaa-1'</pre>
+
+  <footer>
+    <p>
+      <a href="https://github.com/LY1806620741/arthas-plugin/blob/master/README.md">README (English)</a> ·
+      <a href="https://github.com/LY1806620741/arthas-plugin/blob/master/README.zh-CN.md">README（中文）</a> ·
+      <a href="https://github.com/LY1806620741/arthas-plugin">GitHub</a>
+    </p>
+    <p>Demos 2–4 are captured from real <code>mvn verify</code> runs (artifact build, real attach, real HTTP); Demo 1 shows the demo app&#39;s expected response. Long paths are truncated with <code>...</code>.</p>
+  </footer>
+</main>
+</body>
+</html>

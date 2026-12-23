@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>arthas-plugin — 给 Arthas 4.1.7 加 mock / v-trace / springboot</title>
+<meta name="description" content="Arthas 4.1.7 增强包：运行中 mock 方法、按 traceId 分流、把 Arthas 控制台通过 Spring MVC 端口代理出来。">
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#9198a1;
+    --accent:#f78166; --green:#3fb950; --blue:#58a6ff; --mono:ui-monospace,SFMono-Regular,SF Mono,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",Helvetica,Arial,sans-serif}
+  a{color:var(--blue);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:960px;margin:0 auto;padding:0 24px}
+  header{border-bottom:1px solid var(--border);background:rgba(13,17,23,.9);position:sticky;top:0;backdrop-filter:blur(6px);z-index:5}
+  header .wrap{display:flex;align-items:center;justify-content:space-between;height:56px}
+  header .brand{font-family:var(--mono);font-weight:600}
+  header nav a{margin-left:18px;color:var(--muted);font-size:14px}
+  header nav a:hover{color:var(--fg)}
+  .hero{padding:56px 0 24px}
+  h1{font-size:38px;line-height:1.25;margin:0 0 12px;letter-spacing:-.5px}
+  .tag{color:var(--muted);font-size:17px;max-width:760px}
+  .badges img{height:20px;margin:14px 8px 0 0;vertical-align:middle}
+  h2{font-size:26px;margin:48px 0 8px}
+  p{color:#c9d1d9}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:18px 0}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px}
+  .card h4{margin:0 0 6px;font-size:15px}
+  .card p{margin:0;font-size:14px;color:var(--muted)}
+  pre{background:#010409;border:1px solid var(--border);border-radius:10px;padding:14px 16px;overflow:auto;
+      font-family:var(--mono);font-size:13px;line-height:1.6;color:#d1d9e0;white-space:pre}
+  pre .c{color:#7ee787}
+  pre .p{color:#79c0ff}
+  pre .o{color:#9198a1}
+  code{font-family:var(--mono);font-size:13px;background:#1f242c;border:1px solid var(--border);border-radius:5px;padding:1px 5px}
+  .note{border-left:3px solid var(--accent);background:#1c1410;padding:10px 14px;border-radius:0 8px 8px 0;color:#e6d3cb;font-size:14px}
+  table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px}
+  th,td{border:1px solid var(--border);padding:8px 10px;text-align:left}
+  th{background:var(--panel);color:var(--muted);font-weight:600}
+  footer{border-top:1px solid var(--border);margin-top:56px;padding:24px 0 48px;color:var(--muted);font-size:14px}
+  .cta{display:inline-block;margin:16px 10px 0 0;padding:9px 16px;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:var(--fg)}
+  .cta.primary{background:#238636;border-color:#2ea043;color:#fff}
+  .cta:hover{text-decoration:none;filter:brightness(1.1)}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <span class="brand">arthas-plugin</span>
+    <nav>
+      <a href="#mock">mock</a>
+      <a href="#trace">--when + #trace</a>
+      <a href="#springboot">springboot</a>
+      <a href="#chain">串联</a>
+      <a href="index.html">English</a>
+      <a href="https://github.com/LY1806620741/arthas-plugin">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <h1>改运行中的 JVM，然后干净地改回来。</h1>
+    <p class="tag">
+      给 <a href="https://github.com/alibaba/arthas">Arthas</a> 4.1.7 加三个命令的<strong>增强包</strong>：
+      <code>mock</code>（改返回值 / 抛异常 / 改入参，支持按 traceId 分流）、
+      <code>v-trace</code>（自动适配 OpenTelemetry / SkyWalking / SLF4J MDC）、
+      <code>springboot</code>（把 Arthas 控制台从应用自己的端口代理出来，也能干净撤销）。
+    </p>
+    <div class="badges">
+      <a href="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml"><img alt="build" src="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml/badge.svg"></a>
+      <img alt="tests" src="https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90-brightgreen.svg">
+      <img alt="java" src="https://img.shields.io/badge/Java-8%2B-blue.svg">
+      <img alt="arthas" src="https://img.shields.io/badge/Arthas-4.1.7-orange.svg">
+    </div>
+    <a class="cta primary" href="#quickstart">快速上手</a>
+    <a class="cta" href="https://github.com/LY1806620741/arthas-plugin">源码</a>
+    <a class="cta" href="https://github.com/LY1806620741/arthas-plugin/tree/master/demo/springboot-demo">演示应用</a>
+  </section>
+
+  <section class="grid">
+    <div class="card"><h4>mock</h4><p>运行中改返回值、抛异常、改入参。不重启、不发版、不改代码。</p></div>
+    <div class="card"><h4>mock --when</h4><p>按 traceId 或任意 OGNL 条件分流；同一方法可挂多条规则，第一个命中的生效，都不命中就跑真实逻辑。</p></div>
+    <div class="card"><h4>v-trace</h4><p>从 MDC / OpenTelemetry / SkyWalking 里找出当前 traceId，暴露成 <code>#trace</code>。</p></div>
+    <div class="card"><h4>springboot</h4><p>往应用注入 <code>/arthas/**</code>；可列出、可撤销，冲突时拒绝注册而不是覆盖你的映射。</p></div>
+  </section>
+
+  <h2 id="quickstart">快速上手</h2>
+  <pre><span class="o"># 1. 解压官方 arthas-bin.zip</span>
+unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
+
+<span class="o"># 2. 增强 arthas-core.jar（原文件备份为 arthas-core.jar.bak）</span>
+java -jar /path/to/arthas-plugin-0.0.1.jar
+
+<span class="o"># 3. 照常 attach，然后关掉 strict（OGNL mock 需要）</span>
+./as.sh
+<span class="p">[arthas@2371]$</span> options strict false</pre>
+
+  <h2 id="mock">演示一：直接换掉返回值</h2>
+  <p>用<a href="https://github.com/LY1806620741/arthas-plugin/tree/master/demo/springboot-demo">演示应用</a>，<code>curl :8080/order/1</code> 原本返回 <code>REAL-1</code>，一行命令换掉：</p>
+  <pre><span class="p">[arthas@2371]$</span> mock demo.DemoApplication$OrderService load \
+      -b '#this.returnObj=new demo.DemoApplication$Order(1L,"MOCK-1",0.01)'
+<span class="c">Affect(class count: 0 , method count: 0) cost in 120 ms, listenerId: 0</span>
+<span class="c">OK</span>
+
+<span class="o"># 方法体完全不执行，mapper 不会被调用</span>
+curl -s localhost:8080/order/1
+<span class="c">{"id":1,"no":"MOCK-1","amount":0.01}</span></pre>
+  <p>想保留真实逻辑、只替换结果，把 <code>-b</code> 换成 <code>-a</code>。</p>
+
+  <h2 id="trace">演示二：不同 traceId 走不同 mock</h2>
+  <pre><span class="p">[arthas@2371]$</span> v-trace --detect
+mock variable : #trace / #traceId  -&gt;  OgnlContext.traceId
+usage         : mock &lt;class&gt; &lt;method&gt; --when '#trace.startsWith("aaaa")' -a '#this.returnObj=...'
+usage         : mock &lt;class&gt; &lt;method&gt; -a '#this.returnObj=#this.traceId'
+note          : 同一个方法的 --when 规则按注册顺序匹配，第一个命中的规则生效；不带 --when 的规则作为兜底
+
+enabled       : true
+mdc key       : &lt;auto&gt;
+MDC(slf4j)    : available, keys=[]
+OpenTelemetry : not found
+SkyWalking    : not found
+resolved      : &lt;none&gt;
+
+<span class="c">OK</span>
+
+<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --when '#trace.startsWith("aaaa")' -a '#this.returnObj=new java.lang.String("VIP")'
+<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --when '#trace.startsWith("bbbb")' -a '#this.returnObj=new java.lang.String("EMPTY")'
+<span class="p">[arthas@2371]$</span> mock --list
+<span class="c">Active mocks:</span>
+...TraceTarget#value[rule 1/2] [when=#trace.startsWith("aaaa"), before=null, after=#this.returnObj=new java.lang.String("VIP"), json=null, exception=null, strict=false]
+...TraceTarget#value[rule 2/2] [when=#trace.startsWith("bbbb"), before=null, after=#this.returnObj=new java.lang.String("EMPTY"), json=null, exception=null, strict=false]</pre>
+  <div class="note">
+    以上为真实 attach 抓取（<code>mvn verify</code> 制品运行）。两条规则并存；traceId 都不匹配时方法体原样执行。
+  </div>
+
+  <h2 id="springboot">演示三：把控制台代理出来，再干净撤掉</h2>
+  <pre><span class="p">[arthas@2371]$</span> springboot --proxy-http --route /arthas/demo/** --target-port 8563
+<span class="c">Route injected successfully: /arthas/demo/** -&gt; 127.0.0.1:8563</span>
+
+<span class="p">[arthas@2371]$</span> springboot --list
+<span class="c">Injected proxy routes:</span>
+  /arthas/demo/** -&gt; 127.0.0.1:8563 (plain)
+
+<span class="c">Total: 1</span>
+
+<span class="p">[arthas@2371]$</span> springboot --remove --route /arthas/demo/**
+<span class="c">Removed 1 proxy route(s) for /arthas/demo/**.</span></pre>
+  <table>
+    <tr><th>情况</th><th>行为</th></tr>
+    <tr><td>同一路由重复注入</td><td>先反注册旧映射 → 不会出现 <code>Ambiguous mapping</code></td></tr>
+    <tr><td>路由已被应用自己占用</td><td>注册前拒绝，应用原 handler 不受影响</td></tr>
+    <tr><td><code>--remove</code></td><td>撤销后回读 <code>getHandlerMethods()</code> 校验，路径回落 404</td></tr>
+    <tr><td>没 <code>--remove</code> 就断开 Arthas</td><td>残留映射只能靠重启 JVM 清除</td></tr>
+  </table>
+
+  <h2 id="chain">演示四：mock 与 Arthas 原生命令在同一会话串联</h2>
+  <pre><span class="p">[arthas@1360]$</span> watch ...TraceTarget value '{params, returnObj}' -x 2 -n 1
+Press Q or Ctrl+C to abort.
+<span class="c">Affect(class count: 1 , method count: 1) cost in 85 ms, listenerId: 1</span>
+method=...TraceTarget.value location=AtExit
+ts=2026-12-23 11:30:25.656; [cost=2.006726ms] result=@ArrayList[
+    @Object[][isEmpty=true;size=0],
+    @String[mocked],
+]</pre>
+  <p><code>trace</code> 的调用树里还能直接看到 mock 的 advice：</p>
+  <pre><span class="p">[arthas@1360]$</span> trace ...TraceTarget value -n 1
+`---ts=2026-12-23 11:30:31.215;thread_name=http-nio-34909-exec-9;id=25;is_daemon=true;priority=5;...
+    `---[1.506902ms] ...ArthasSpringBootProxyTargetApp$TraceTarget:value()
+        +---[12.24% 0.184504ms ] ...MockCommand$OgnlMockAdvice:invoke()
+        +---[65.10% 0.98104ms ] ...MockCommand$OgnlMockAdvice:complete() #146
+        `---[0.45% 0.00679ms ] ...OgnlMockAdvice$Completion:getReturnValue() #146</pre>
+  <div class="note">
+    两段输出都来自集成用例 <code>artifactRegressionShouldChainMockWithWatchAndTrace</code>：
+    mock → HTTP 请求 → <code>watch</code> 看到 <code>@String[mocked]</code> → <code>trace</code> 看到 mock advice。
+    两套增强（ASM retransform 与 Arthas 原生 advice）共存，不会互相覆盖。
+  </div>
+
+  <h2 id="verified">这些结论怎么被验证的</h2>
+  <p>
+    <strong>56 个单测 + 14 个集成测试。</strong>集成测试不是打桩：CI 下载构建出的 <code>arthas-plugin-*.jar</code>、校验 sha256、
+    解压真实 <code>arthas-bin.zip</code>、合并 <code>arthas-core.jar</code>、attach 到真实 Spring Boot 进程，再用真实 HTTP
+    响应和命令输出做断言；用例数少于 14 或有跳过直接失败。
+  </p>
+  <table>
+    <tr><th>场景</th><th>真实 attach 回归</th></tr>
+    <tr><td><code>-b</code> / <code>-a</code> / <code>-e</code> / <code>-j</code></td><td>✓ 响应变化或 500</td></tr>
+    <tr><td><code>--when</code> 按 traceId 分流</td><td>✓ VIP / EMPTY / 原始值</td></tr>
+    <tr><td><code>v-trace --detect</code></td><td>✓ 打印适配器与解析结果</td></tr>
+    <tr><td><code>springboot --proxy-http</code> + AES</td><td>✓ 真实转发与解密</td></tr>
+    <tr><td><code>springboot --list</code> / <code>--remove</code></td><td>✓ 撤销后 404</td></tr>
+    <tr><td>与应用既有映射冲突</td><td>✓ 拒绝注册，应用 handler 正常</td></tr>
+    <tr><td>mock + <code>watch</code> + <code>trace</code> 串联</td><td>✓ 看到 mock 值与 advice</td></tr>
+  </table>
+
+  <h2 id="run-demo">本地跑演示应用</h2>
+  <pre>git clone https://github.com/LY1806620741/arthas-plugin.git
+cd arthas-plugin
+mvn -f demo/springboot-demo/pom.xml spring-boot:run
+
+<span class="o"># 再用打过补丁的 Arthas attach 到这个 JVM，重放上面的命令</span>
+curl -s 'localhost:8080/order/1' -H 'X-Trace-Id: aaaa-1'</pre>
+
+  <footer>
+    <p>
+      <a href="https://github.com/LY1806620741/arthas-plugin/blob/master/README.zh-CN.md">README（中文）</a> ·
+      <a href="https://github.com/LY1806620741/arthas-plugin/blob/master/README.md">README (English)</a> ·
+      <a href="https://github.com/LY1806620741/arthas-plugin">GitHub</a>
+    </p>
+    <p>演示 2–4 的终端片段来自 <code>mvn verify</code> 的真实运行（制品构建 + 真实 attach + 真实 HTTP）；演示 1 展示演示应用的预期响应，过长路径用 <code>...</code> 截断。</p>
+  </footer>
+</main>
+</body>
+</html>

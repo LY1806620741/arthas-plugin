@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#环境要求)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#环境要求)
-[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2013%20%E9%9B%86%E6%88%90-brightgreen.svg)](#回归测试)
+[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90-brightgreen.svg)](#回归测试)
 [![English](https://img.shields.io/badge/README-English-blue.svg)](README.md)
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
@@ -15,7 +15,7 @@
 
 交付物只有一个 jar：`arthas-plugin-0.0.1.jar`，作用是**增强官方 `arthas-core.jar`**。
 
-> English version: [README.md](README.md)
+> English version: [README.md](README.md) · **文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html>** · **可运行的演示工程：[`demo/springboot-demo`](demo/springboot-demo)**
 
 ## 目录
 
@@ -174,13 +174,12 @@ mock variable : #trace / #traceId  ->  OgnlContext.traceId
 usage         : mock <class> <method> --when '#trace.startsWith("aaaa")' -a '#this.returnObj=...'
 usage         : mock <class> <method> -a '#this.returnObj=#this.traceId'
 note          : 同一个方法的 --when 规则按注册顺序匹配，第一个命中的规则生效；不带 --when 的规则作为兜底
-trace adapter detection
-  enabled        : true
-  MDC(slf4j)     : available, keys=[traceId, requestId, ...]
-  mdc key        : traceId
-  OpenTelemetry  : not detected
-  SkyWalking     : not detected
-  resolved       : 4bf92f3577b34da6a3ce929d0e0e4736 (source=mdc:traceId)
+enabled       : true
+mdc key       : <auto>
+MDC(slf4j)    : available, keys=[traceId]
+OpenTelemetry : not found
+SkyWalking    : not found
+resolved      : 4bf92f3577b34da6a3ce929d0e0e4736 (source=mdc:traceId)
 ```
 
 取值顺序：显式覆盖（`v-trace --override <id>`）→ **MDC**（依次尝试 `traceId`、`trace_id`、`traceid`、`tid`、
@@ -339,7 +338,7 @@ mvn -pl arthas-plugin test      # 单测
 mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、真实 attach、真实 HTTP）
 ```
 
-当前规模：**56 个单测 + 13 个集成测试**，全部通过。
+当前规模：**56 个单测 + 14 个集成测试**，全部通过。
 
 集成测试不是打桩：每个用例都会真的下载官方 `arthas-bin.zip`、真实合并 `arthas-core.jar`、真实 attach 到
 运行中的 Spring Boot / 普通 Java 进程，再用真实 HTTP 响应或命令输出做断言。
@@ -360,6 +359,7 @@ mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、�
 | `--when` + `-b`（直接返回 / 改入参） | ✓ | ✓ 只有命中 traceId 时才返回 `before-case` |
 | `springboot --list` / `--remove` / `--remove-all` | ✓ | ✓ 撤销后该路径回落 404 |
 | 代理路由与应用既有映射冲突 | ✓ | ✓ 明确报错，应用 handler 不受影响 |
+| `mock` + 原生 `watch` / `trace` 同会话串联 | - | ✓ `watch` 打印 `@String[mocked]`，`trace` 出现 `OgnlMockAdvice` |
 | `#trace` / `#this.traceId` 参与 OGNL | ✓ | ✓ traceId 被写进返回值 |
 | 条件全部不命中回真实逻辑 | ✓ | ✓ 未匹配时返回 `origin` |
 | `v-trace` 命令可用性与 `--detect` | ✓ | ✓ 真实 attach，输出变量与探测结果 |
@@ -374,7 +374,7 @@ GitHub Actions 也分两层跑，且**集成测试用的是构建出来的 jar �
 1. `build` job：`mvn clean package`（含单测）→ 产出 `arthas-plugin-*.jar` + sha256，上传为 artifact；
 2. `integration-test` job：下载上一步的 jar → 放进 `arthas-plugin/target/` → 重算并比对 sha256 →
    `test-compile` + `failsafe:integration-test`（真实增强 `arthas-core.jar`、真实 attach、真实 HTTP 断言）→
-   解析 `failsafe-reports` 并**强制校验至少 13 个用例、0 失败 0 跳过**，报告作为 artifact 上传；
+   解析 `failsafe-reports` 并**强制校验至少 14 个用例、0 失败 0 跳过**，报告作为 artifact 上传；
 3. `release` job 依赖前两个 job 成功才会发布。
 
 ## 排错表
