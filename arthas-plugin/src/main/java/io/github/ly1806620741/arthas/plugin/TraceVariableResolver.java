@@ -1,5 +1,6 @@
 package io.github.ly1806620741.arthas.plugin;
 
+import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -10,22 +11,23 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * mock 表达式的扩展变量解析器。
  *
- * <p>当前提供 {@code #trace}（别名 {@code #traceId}）变量：在每次 mock 表达式执行前，
- * 自动从主流链路追踪组件里取出当前线程的 traceId，供 {@code --when} 条件与 {@code -b/-a} 表达式使用。</p>
+ * <p>提供 {@code #traceId} 变量：从主流链路追踪组件里取出当前线程的 traceId，供 {@code --when} 条件与
+ * {@code -b/-a} 表达式使用。它<strong>默认关闭</strong>，只有在该条 mock 上写了 {@code --trace-id on}
+ * 时才解析，因此不关心 traceId 的规则没有任何额外开销。</p>
  *
- * <p>它只是 {@code mock} 命令的一个开关（{@code --trace / --no-trace / --trace-key}），没有独立命令。
+ * <p>它只是 {@code mock} 命令的参数（{@code --trace-id on|off|detect}、{@code --trace-id-key}），没有独立命令。
  * 探测顺序：</p>
  * <ol>
  *   <li>MDC（logback / log4j2 等，key 依次尝试 {@code traceId}、{@code trace_id}、{@code tid}、
- *       {@code X-B3-TraceId} 等，可用 {@code mock --trace-key} 指定）；</li>
+ *       {@code X-B3-TraceId} 等，可用 {@code mock --trace-id-key} 指定）；</li>
  *   <li>OpenTelemetry（{@code io.opentelemetry.api.trace.Span}）；</li>
  *   <li>SkyWalking（{@code org.apache.skywalking.apm.toolkit.trace.TraceContext}）。</li>
  * </ol>
  */
 public final class TraceVariableResolver {
 
-    /** OGNL 中可用的变量名，写作 {@code #trace}。 */
-    public static final String VARIABLE_NAME = "trace";
+    /** OGNL 中可用的变量名，写作 {@code #traceId}。 */
+    public static final String VARIABLE_NAME = "traceId";
 
     private static final String[] DEFAULT_MDC_KEYS = new String[] {
             "traceId", "trace_id", "traceid", "tid", "trace-id",
@@ -36,7 +38,6 @@ public final class TraceVariableResolver {
     private static final String OTEL_SPAN_CLASS = "io.opentelemetry.api.trace.Span";
     private static final String SKYWALKING_CLASS = "org.apache.skywalking.apm.toolkit.trace.TraceContext";
 
-    private static volatile boolean enabled = true;
     private static volatile String preferredMdcKey;
 
     private static final ThreadLocal<String> LAST_SOURCE = new ThreadLocal<String>();
@@ -47,14 +48,6 @@ public final class TraceVariableResolver {
     private static final Map<String, Class<?>> TRACE_CLASS_CACHE = new ConcurrentHashMap<String, Class<?>>();
 
     private TraceVariableResolver() {
-    }
-
-    public static boolean isEnabled() {
-        return enabled;
-    }
-
-    public static void setEnabled(boolean value) {
-        enabled = value;
     }
 
     public static String getPreferredMdcKey() {
@@ -75,10 +68,6 @@ public final class TraceVariableResolver {
      */
     public static String resolve() {
         LAST_SOURCE.remove();
-        if (!enabled) {
-            return null;
-        }
-
         String mdcValue = resolveFromMdc();
         if (mdcValue != null) {
             return mdcValue;
@@ -164,15 +153,39 @@ public final class TraceVariableResolver {
     }
 
     private static Class<?> traceClass(String className) {
+        return traceClass(className, null);
+    }
+
+    private static Class<?> traceClass(String className, Instrumentation instrumentation) {
         Class<?> cached = TRACE_CLASS_CACHE.get(className);
         if (cached != null) {
             return cached;
         }
         Class<?> loaded = loadClass(className);
+        if (loaded == null) {
+            loaded = loadedClass(instrumentation, className);
+        }
         if (loaded != null) {
             TRACE_CLASS_CACHE.put(className, loaded);
         }
         return loaded;
+    }
+
+    /** 在 JVM 已加载的类里按名字找，绕过类加载器差异；探测用，不参与每次 mock 调用。 */
+    private static Class<?> loadedClass(Instrumentation instrumentation, String className) {
+        if (instrumentation == null || className == null) {
+            return null;
+        }
+        try {
+            for (Class<?> loaded : instrumentation.getAllLoadedClasses()) {
+                if (className.equals(loaded.getName())) {
+                    return loaded;
+                }
+            }
+        } catch (Throwable ignore) {
+            // 探测失败就当没找到
+        }
+        return null;
     }
 
     private static Class<?> loadClass(String className) {
@@ -238,24 +251,38 @@ public final class TraceVariableResolver {
     }
 
     /**
-     * 探测当前 JVM 里可用的 trace 组件与 MDC 内容，用于 {@code mock --trace-detect}。
+     * 探测当前 JVM 里可用的 trace 组件与 MDC 内容，用于 {@code mock --trace-id detect}。
      */
     public static List<String> detect() {
+        return detect(null);
+    }
+
+    /**
+     * 同上，但会借助 {@link Instrumentation} 在已加载类里找追踪组件：
+     * 命令线程的 TCCL 常常不是应用类加载器（Spring Boot fat jar 尤其明显），
+     * 只用 TCCL 探测会误报 not found。
+     */
+    public static List<String> detect(Instrumentation instrumentation) {
         List<String> lines = new ArrayList<String>();
-        lines.add("enabled       : " + enabled);
         lines.add("mdc key       : " + (preferredMdcKey == null ? "<auto>" : preferredMdcKey));
 
+        Class<?> mdcClass = null;
         Object handle = mdcHandle(Thread.currentThread().getContextClassLoader());
-        if (handle == null) {
+        if (handle != null) {
+            mdcClass = (Class<?>) ((Object[]) handle)[0];
+        } else {
+            mdcClass = loadedClass(instrumentation, MDC_CLASS);
+        }
+        if (mdcClass == null) {
             lines.add("MDC(slf4j)    : not found");
         } else {
-            lines.add("MDC(slf4j)    : available" + describeMdcContent((Class<?>) ((Object[]) handle)[0]));
+            lines.add("MDC(slf4j)    : available" + describeMdcContent(mdcClass));
         }
 
-        Class<?> spanClass = traceClass(OTEL_SPAN_CLASS);
+        Class<?> spanClass = traceClass(OTEL_SPAN_CLASS, instrumentation);
         lines.add("OpenTelemetry : " + (spanClass == null ? "not found" : "available (" + OTEL_SPAN_CLASS + ")"));
 
-        Class<?> skyWalkingClass = traceClass(SKYWALKING_CLASS);
+        Class<?> skyWalkingClass = traceClass(SKYWALKING_CLASS, instrumentation);
         lines.add("SkyWalking    : " + (skyWalkingClass == null ? "not found" : "available (" + SKYWALKING_CLASS + ")"));
 
         String resolved = resolve();
@@ -279,13 +306,4 @@ public final class TraceVariableResolver {
         }
     }
 
-    /**
-     * 一行状态，挂在 {@code mock --list} 末尾，方便一眼看出 #trace 当前是否可用。
-     */
-    public static String describeState() {
-        String resolved = resolve();
-        return "#" + VARIABLE_NAME + ": " + (enabled ? "enabled" : "disabled")
-                + ", mdc-key=" + (preferredMdcKey == null ? "<auto>" : preferredMdcKey)
-                + ", current=" + (resolved == null ? "<none>" : resolved + " (" + currentSource() + ")");
-    }
 }

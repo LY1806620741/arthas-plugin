@@ -657,7 +657,7 @@ class ArthasBootIntegrationIT {
     }
 
     @Test
-    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 #trace 变量与 --when 多规则按 traceId 分流")
+    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 --trace-id on 的 #traceId 变量与 --when 多规则按 traceId 分流")
     void artifactRegressionShouldSwitchMockCaseByTraceId() throws Exception {
         PreparedArtifact artifact = prepareEnhancedArtifact("arthas-vtrace-regression-");
         Path tempDir = artifact.tempDir;
@@ -685,10 +685,10 @@ class ArthasBootIntegrationIT {
                     () -> "关闭 strict 模式失败，输出:\n" + strictResult.output);
 
             String traceTarget = ArthasSpringBootProxyTargetApp.TraceTarget.class.getName();
-            String mockCommand = "mock --trace-detect;"
-                    + "mock " + traceTarget + " value --when '#trace.startsWith(\"aaaa\")'"
+            String mockCommand = "mock --trace-id detect;"
+                    + "mock " + traceTarget + " value --trace-id on --when '#traceId.startsWith(\"aaaa\")'"
                     + " -a '#this.returnObj=new java.lang.String(\"case-aaaa\")';"
-                    + "mock " + traceTarget + " value --when '#trace.startswith(\"bbbb\")'"
+                    + "mock " + traceTarget + " value --trace-id on --when '#traceId.startswith(\"bbbb\")'"
                     + " -a '#this.returnObj=new java.lang.String(\"case-bbbb\")';"
                     + "mock --list";
             ProcessResult mockResult = runArthasBootCommand(
@@ -696,17 +696,18 @@ class ArthasBootIntegrationIT {
                     tempDir.resolve("vtrace-attach.log"), Duration.ofSeconds(90));
 
             Assertions.assertEquals(0, mockResult.exitCode,
-                    () -> "执行 mock --trace-detect / --when 规则失败，输出:\n" + mockResult.output);
+                    () -> "执行 mock --trace-id detect / --when 规则失败，输出:\n" + mockResult.output);
             Assertions.assertFalse(mockResult.output.contains("command not found"),
                     () -> "mock 命令未生效，输出:\n" + mockResult.output);
             Assertions.assertTrue(mockResult.output.contains("mdc key") && mockResult.output.contains("resolved"),
-                    () -> "mock --trace-detect 未输出 #trace 解析结果:\n" + mockResult.output);
+                    () -> "mock --trace-id detect 未输出 #traceId 解析结果:\n" + mockResult.output);
             Assertions.assertTrue(mockResult.output.contains("MDC(slf4j)"),
-                    () -> "mock --trace-detect 未输出 MDC 探测结果:\n" + mockResult.output);
+                    () -> "mock --trace-id detect 未输出 MDC 探测结果:\n" + mockResult.output);
             Assertions.assertTrue(mockResult.output.contains("rule 1/2")
                             && mockResult.output.contains("rule 2/2")
-                            && mockResult.output.contains("when=#trace.startsWith(\"aaaa\")"),
-                    () -> "同一方法的两条 --when 规则未同时列出:\n" + mockResult.output);
+                            && mockResult.output.contains("when=#traceId.startsWith(\"aaaa\")")
+                            && mockResult.output.contains("traceId=on"),
+                    () -> "同一方法的 --when 规则或 traceId=on 标记未列出:\n" + mockResult.output);
 
             Assertions.assertTrue(waitForHttpText(traceAUrl, "case-aaaa", Duration.ofSeconds(20)).contains("case-aaaa"),
                     "traceId 以 aaaa 开头时未命中第一条规则");
@@ -716,14 +717,14 @@ class ArthasBootIntegrationIT {
                     "traceId 不匹配任何条件时应执行原始逻辑");
 
             String whenBeforeCommand = "mock " + traceTarget + " value --clear;"
-                    + "mock " + traceTarget + " value --when '#trace.startsWith(\"kkkk\")'"
+                    + "mock " + traceTarget + " value --trace-id on --when '#traceId.startsWith(\"kkkk\")'"
                     + " -b '#this.returnObj=new java.lang.String(\"before-case\")';mock --list";
             ProcessResult whenBeforeResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, whenBeforeCommand,
                     tempDir.resolve("vtrace-before.log"), Duration.ofSeconds(90));
             Assertions.assertEquals(0, whenBeforeResult.exitCode,
                     () -> "执行 --when + -b 规则失败，输出:\n" + whenBeforeResult.output);
-            Assertions.assertTrue(whenBeforeResult.output.contains("when=#trace.startsWith(\"kkkk\")"),
+            Assertions.assertTrue(whenBeforeResult.output.contains("when=#traceId.startsWith(\"kkkk\")"),
                     () -> "--when 与 -b 组合未被识别为条件规则:\n" + whenBeforeResult.output);
             URL traceKUrl = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=kkkk-1");
             URL traceZUrl = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=zzzz-9");
@@ -734,7 +735,7 @@ class ArthasBootIntegrationIT {
                     "--when 与 -b 组合下条件不命中时应执行原始逻辑");
 
             String traceEchoCommand = "mock " + traceTarget + " value --clear;"
-                    + "mock " + traceTarget + " value -a '#this.returnObj=\"trace=\"+#this.traceId';mock --list";
+                    + "mock " + traceTarget + " value --trace-id on -a '#this.returnObj=\"trace=\"+#this.traceId';mock --list";
             ProcessResult traceEchoResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, traceEchoCommand,
                     tempDir.resolve("vtrace-echo.log"), Duration.ofSeconds(90));
@@ -861,14 +862,14 @@ class ArthasBootIntegrationIT {
             URL endpoint = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=chain");
             String installCommand = "options strict false;"
                     + "mock " + traceTarget + " value -a '#this.returnObj=new java.lang.String(\"mocked\")';"
-                    + "mock --trace-detect;mock --list";
+                    + "mock --trace-id detect;mock --list";
             ProcessResult installResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, installCommand,
                     tempDir.resolve("chain-install.log"), Duration.ofSeconds(90));
             Assertions.assertEquals(0, installResult.exitCode,
                     () -> "安装 mock 失败，输出:\n" + installResult.output);
             Assertions.assertTrue(installResult.output.contains("MDC(slf4j)") && installResult.output.contains("resolved"),
-                    () -> "mock --trace-detect 未在同一会话中输出探测结果:\n" + installResult.output);
+                    () -> "mock --trace-id detect 未在同一会话中输出探测结果:\n" + installResult.output);
             Assertions.assertTrue(waitForHttpText(endpoint, "mocked", Duration.ofSeconds(20)).contains("mocked"),
                     "mock 未生效");
 

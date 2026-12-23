@@ -106,19 +106,17 @@ class MockCommandCliParsingTest {
     @DisplayName("CLI 能解析 -w/--when 条件表达式与 mock 的 trace 开关")
     void whenOptionAndTraceSwitchShouldParse() {
         MockCommand command = parse("demo.MathGame", "primeFactors",
-                "-w", "#trace.startsWith(\"aaaa\")", "-a", "#this.returnObj=null");
-        Assertions.assertEquals("#trace.startsWith(\"aaaa\")", command.getWhenOgnl());
+                "-w", "#traceId.startsWith(\"aaaa\")", "-a", "#this.returnObj=null");
+        Assertions.assertEquals("#traceId.startsWith(\"aaaa\")", command.getWhenOgnl());
 
         MockCommand longOption = parse("demo.MathGame", "primeFactors",
-                "--when", "#trace.startsWith(\"bbbb\")");
-        Assertions.assertEquals("#trace.startsWith(\"bbbb\")", longOption.getWhenOgnl());
+                "--when", "#traceId.startsWith(\"bbbb\")");
+        Assertions.assertEquals("#traceId.startsWith(\"bbbb\")", longOption.getWhenOgnl());
 
         MockCommand traceOptions = parse("demo.MathGame", "primeFactors",
-                "--trace-key", "tid", "--trace-detect", "--no-trace", "-b", "#this.returnObj=null");
-        Assertions.assertEquals("tid", traceOptions.getTraceKey());
-        Assertions.assertTrue(traceOptions.isTraceDetect());
-        Assertions.assertTrue(traceOptions.isNoTrace());
-        Assertions.assertFalse(traceOptions.isTrace());
+                "--trace-id-key", "tid", "--trace-id", "on", "-b", "#this.returnObj=null");
+        Assertions.assertEquals("tid", traceOptions.getTraceIdKey());
+        Assertions.assertEquals("on", traceOptions.getTraceId());
     }
 
     private static MockCommand parse(String... args) {

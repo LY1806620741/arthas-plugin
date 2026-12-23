@@ -165,9 +165,18 @@ class ClientTest(unittest.TestCase):
 
     def test_install_mock_builds_the_command_line(self):
         self.client.install_mock("demo.DemoApplication$OrderService", "load",
-                                 after="#this.returnObj=null", when='#trace.startsWith("null-")')
+                                 after="#this.returnObj=null", when='#traceId.startsWith("null-")')
         self.assertEqual('mock demo.DemoApplication$OrderService load -a \'#this.returnObj=null\''
-                         ' --when \'#trace.startsWith("null-")\'', self.console.commands[-1])
+                         ' --when \'#traceId.startsWith("null-")\'', self.console.commands[-1])
+
+    def test_install_mock_opts_a_single_rule_into_trace_id(self):
+        self.client.install_mock("a.B", "c", after="#this.returnObj=#traceId", trace_id=True)
+        self.assertEqual('mock a.B c --trace-id on -a \'#this.returnObj=#traceId\'',
+                         self.console.commands[-1])
+
+    def test_detect_trace_id_changes_no_state(self):
+        self.client.detect_trace_id()
+        self.assertEqual("mock --trace-id detect", self.console.commands[-1])
 
     def test_install_mock_supports_exception_json_and_regex(self):
         self.client.install_mock("a.B", "c", exception='new java.lang.IllegalStateException("boom")',

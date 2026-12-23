@@ -30,7 +30,7 @@ Usage
     client.strict_off()
     client.install_mock("demo.DemoApplication$OrderService", "load",
                         after="#this.returnObj=null",
-                        when='#trace.startsWith("null-")')
+                        when='#traceId.startsWith("null-")', trace_id=True)
     print(client.list_mocks())
     client.clear_all()
 """
@@ -170,8 +170,11 @@ class ArthasHttpClient(object):
         return self.exec("options strict false")
 
     def install_mock(self, clazz, method, before=None, after=None, json_body=None, exception=None,
-                     when=None, regex=False):
+                     when=None, regex=False, trace_id=False):
+        """Build one ``mock`` rule; ``trace_id=True`` opts this single rule into ``#traceId``."""
         command = "mock %s %s" % (clazz, method)
+        if trace_id:
+            command += " --trace-id on"
         if regex:
             command += " --regex"
         if before is not None:
@@ -187,23 +190,16 @@ class ArthasHttpClient(object):
         return self.exec(command)
 
     def list_mocks(self):
-        """Rule lines of ``mock --list``; an empty list means no rule is active.
-
-        ``mock --list`` closes with a ``#trace: ...`` status line, which is not a rule.
-        """
+        """Rule lines of ``mock --list``; an empty list means no rule is active."""
         result = self.exec("mock --list")
         lines = result.text.splitlines()
         if lines and lines[0].startswith("Active mocks:"):
-            return [line for line in lines[1:]
-                    if line.strip() and not line.startswith("#trace:")]
+            return [line for line in lines[1:] if line.strip()]
         return []
 
-    def trace_state(self):
-        """The ``#trace: ...`` status line reported by ``mock --list`` (None when missing)."""
-        for line in self.exec("mock --list").text.splitlines():
-            if line.startswith("#trace:"):
-                return line.strip()
-        return None
+    def detect_trace_id(self):
+        """Ask the JVM where ``#traceId`` could come from; changes no mock state."""
+        return self.exec("mock --trace-id detect")
 
     def clear_all(self):
         return self.exec("mock --clear-all")

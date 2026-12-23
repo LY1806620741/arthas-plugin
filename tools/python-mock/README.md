@@ -34,10 +34,10 @@ client.strict_off()
 
 # one method, two rules, routed by trace id
 client.install_mock("demo.DemoApplication$OrderService", "load",
-                    after="#this.returnObj=null", when='#trace.startsWith("null-")')
+                    after="#this.returnObj=null", when='#traceId.startsWith("null-")', trace_id=True)
 client.install_mock("demo.DemoApplication$OrderService", "load",
                     exception='new java.lang.IllegalStateException("from-http-client")',
-                    when='#trace.startsWith("boom-")')
+                    when='#traceId.startsWith("boom-")', trace_id=True)
 
 print(client.list_mocks())   # rule lines with when / strict
 client.clear_all()           # drop the rules, behaviour is real again
@@ -76,7 +76,7 @@ then reuses it. Real output, excerpted:
 [PASS] trace=null-1 hits the rule, empty Order  -> status=200 body=''
 [PASS] trace=other-1 misses, still real  -> {"id":7,"no":"REAL-7","amount":99.0}
 [PASS] trace=boom-1 -> 500, real logic never ran  -> status=500
-[PASS] mock --list returns 2 rules  -> ...#load[rule 1/2] [when=#trace.startsWith("null-"), ...] | ...[rule 2/2]
+[PASS] mock --list returns 2 rules  -> ...#load[rule 1/2] [when=#traceId.startsWith("null-"), ...] | ...[rule 2/2]
 [PASS] after clear, trace=null-1 returns the real value  -> {"id":7,"no":"REAL-7","amount":99.0}
 [PASS] the response really is ciphertext  -> Z2dvs8Z7iqtgO4QsP6zQN5vwxBQU4E3osIHAp8ckk5T...
 [PASS] plain route is 404 after removal  -> status=404

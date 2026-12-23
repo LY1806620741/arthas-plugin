@@ -4,15 +4,15 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#环境要求)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#环境要求)
-[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90%20%2B%2016%20py-brightgreen.svg)](#回归测试)
+[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90%20%2B%2018%20py-brightgreen.svg)](#回归测试)
 [![English](https://img.shields.io/badge/README-English-blue.svg)](README.md)
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
 
-- **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。表达式里可直接用 `#trace` / `#this.traceId`，来源自动适配 **SLF4J MDC**、**OpenTelemetry**、**SkyWalking**。
+- **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。表达式里可用 `#traceId`（**默认关闭**，某条规则加 `--trace-id on` 才解析，不影响其它规则性能），来源自动适配 **SLF4J MDC**、**OpenTelemetry**、**SkyWalking**。
 - **`springboot`**：把 Arthas 的 HTTP 控制台通过 Spring MVC 应用自己的端口代理出来，可选 AES 加密；路由可运行时列出 / 撤销，且不会静默覆盖应用自己的映射。
 
-交付物只有一个 jar：`arthas-plugin-0.0.4.jar`，作用是**增强官方 `arthas-core.jar`**。
+交付物只有一个 jar：`arthas-plugin-0.0.5.jar`，作用是**增强官方 `arthas-core.jar`**。
 
 > English version: [README.md](README.md) · **文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html>** · **可运行的演示工程：[`demo/springboot-demo`](demo/springboot-demo)**
 
@@ -21,7 +21,7 @@
 - [环境要求](#环境要求)
 - [30 秒上手](#30-秒上手)
 - [mock：给方法造假数据](#mock给方法造假数据)
-- [按 case 分流：`--when` + `#trace`](#按-case-分流when--trace)
+- [按 case 分流：`--when` + `#traceId`](#按-case-分流when--traceid默认关闭按条开启)
 - [springboot：把控制台代理出来](#springboot把控制台代理出来)
 - [回归测试](#回归测试)
 - [排错表](#排错表)
@@ -42,7 +42,7 @@
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. 执行增强包（替换 arthas-core.jar，原文件备份为 arthas-core.jar.bak）
-java -jar /path/to/arthas-plugin-0.0.4.jar
+java -jar /path/to/arthas-plugin-0.0.5.jar
 
 # 3. 照常启动 Arthas，attach 到你的应用
 ./as.sh          # 或 java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ java -jar /path/to/arthas-plugin-0.0.4.jar
 
 ```text
 version        4.1.7
-plugin_version 0.0.4 (2026-12-24 00:07:00 +08:00)
+plugin_version 0.0.5 (2026-12-24 00:07:00 +08:00)
 ```
 
 `mock` 走 OGNL 求值，先关掉 strict（每个会话关一次即可）：
@@ -66,9 +66,9 @@ options strict false
 | 你想做的事 | 一条命令 |
 | --- | --- |
 | 不改代码就让某个方法返回假数据 | `mock com.demo.OrderService load -b '#this.returnObj=@{...}'` |
-| 同一个方法，不同 case 返回不同结果 | `mock ... --when '#trace.startsWith("aaaa")' -b '...'` |
+| 同一个方法，不同 case 返回不同结果 | `mock ... --trace-id on --when '#traceId.startsWith("aaaa")' -b '...'` |
 | 让某个方法抛异常，验证降级/重试 | `mock com.demo.OrderService load -e 'new java.lang.IllegalStateException("boom")'` |
-| 看清 traceId 到底藏在哪 | `mock --trace-detect` |
+| 看清 traceId 到底藏在哪（只读探测） | `mock --trace-id detect` |
 | 撤销全部 mock | `mock --clear-all` |
 | 把 Arthas 控制台从应用端口暴露出去 | `springboot --proxy-http --route /arthas/**` |
 | 撤销注入的路由 | `springboot --remove-all` |
@@ -173,21 +173,24 @@ mock --clear-all
 
 > 小坑：`--regex` 同时作用于类名，内部类名里的 `$` 需要转义。
 
-## 按 case 分流：`--when` + `#trace`
+## 按 case 分流：`--when` + `#traceId`（默认关闭，按条开启）
 
 同一个方法可以同时挂**多条 mock 规则**。每条规则带一个 `--when` 条件，**按注册顺序匹配，第一个命中的生效**；
 不带 `--when` 的规则相当于兜底。
 
-### 一、先问应用：traceId 到底在哪
+### 一、默认关闭：不开启就完全不花性能
 
-`#trace` 不是独立命令，它就是 `mock` 的一个开关：装规则时可以顺手让插件告诉你这个 JVM 里的 traceId 从哪来。
+`#traceId` 只是 `mock` 规则上的一个可选变量，**默认关闭**。没写 `--trace-id on` 的规则，
+插件连一次 MDC / OpenTelemetry / SkyWalking 查找都不会做，和不用这个功能完全一样。
+需要时再**临时按条打开**，用完**按条关掉**。
+
+先看看这个 JVM 里 traceId 到底在哪（只读探测：不改任何 mock 状态，也不打开变量）：
 
 ```text
-mock --trace-detect
+mock --trace-id detect
 ```
 
 ```text
-enabled       : true
 mdc key       : <auto>
 MDC(slf4j)    : available, keys=[traceId]
 OpenTelemetry : not found
@@ -197,41 +200,43 @@ resolved      : 4bf92f3577b34da6a3ce929d0e0e4736  (source: mdc:traceId)
 
 取值顺序：**MDC**（依次尝试 `traceId`、`trace_id`、`traceid`、`tid`、`trace-id`、`X-B3-TraceId`、`otelTraceId` …）→
 **OpenTelemetry**（`Span.current().getSpanContext().getTraceId()`）→ **SkyWalking**（`TraceContext.traceId()`）。
-第一个非空值就是 `#trace`；都不存在时 `#trace` 为空，`--when` 规则自然不命中，逻辑按原样执行。
+第一个非空值就是 `#traceId`；都没有时它是 null，带 `#traceId` 的 `--when` 自然不命中，逻辑按原样执行。
 
-三个参数就够：
+三个用法覆盖全部场景：
 
 ```text
-mock <class> <method> --when '#trace.startsWith("aaaa")' -b '...'   # 默认已启用 #trace，什么都不用加
-mock <class> <method> --trace-key requestId -b '...'                # 你的应用把 traceId 存在自定义 MDC key 下
-mock <class> <method> --no-trace -b '...'                           # 这个 JVM 不需要 #trace，省掉每次查找
+mock <class> <method> --trace-id on --when '#traceId.startsWith("aaaa")' -a '...'   # 只给这一条规则打开
+mock <class> <method> --trace-id on --trace-id-key requestId -a '...'               # traceId 存在自定义 MDC key 下
+mock <class> <method> --trace-id off --when '#traceId.startsWith("aaaa")' ...      # 关掉这条规则（回到默认）
 ```
 
-`mock --list` 末尾会带一行状态，顺手确认开关和当前值：
+`mock --list` 里一眼能看出哪条规则开着 —— 只有开着的才会带 `traceId=on`：
 
 ```text
-#trace: enabled, mdc-key=<auto>, current=4bf92f3577b34da6a3ce929d0e0e4736 (mdc:traceId)
+Active mocks:
+com.demo.OrderService#getOrder[rule 1/2] [when=#traceId.startsWith("aaaa"), before=null, after=..., strict=false, traceId=on]
+com.demo.OrderService#getOrder[rule 2/2] [when=#traceId.startsWith("bbbb"), before=null, after=..., strict=false, traceId=on]
 ```
 
 ### 二、给同一个方法写多条规则
 
 ```text
 # traceId 以 aaaa 开头 -> 固定的 VIP 返回
-mock com.demo.OrderService getOrder --when '#trace.startsWith("aaaa")' -a '#this.returnObj=new com.demo.Order("VIP", 0.01)'
+mock com.demo.OrderService getOrder --trace-id on --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new com.demo.Order("VIP", 0.01)'
 
 # traceId 以 bbbb 开头 -> 空数据
-mock com.demo.OrderService getOrder --when '#trace.startsWith("bbbb")' -a '#this.returnObj=new com.demo.Order("EMPTY", 0)'
+mock com.demo.OrderService getOrder --trace-id on --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=new com.demo.Order("EMPTY", 0)'
 
 # 其余情况 -> 兜底：真实逻辑照跑，但把 traceId 塞进返回值
-mock com.demo.OrderService getOrder -a '#this.returnObj=new com.demo.Order("trace=" + #this.traceId, 0)'
+mock com.demo.OrderService getOrder --trace-id on -a '#this.returnObj=new com.demo.Order("trace=" + #traceId, 0)'
 ```
 
 ```text
 mock --list
 # Active mocks:
-# com.demo.OrderService#getOrder [rule 1/3, when=#trace.startsWith("aaaa"), ...]
-# com.demo.OrderService#getOrder [rule 2/3, when=#trace.startsWith("bbbb"), ...]
-# com.demo.OrderService#getOrder [rule 3/3, when=<always>, ...]
+# com.demo.OrderService#getOrder [when=#traceId.startsWith("aaaa"), ..., traceId=on]
+# com.demo.OrderService#getOrder [when=#traceId.startsWith("bbbb"), ..., traceId=on]
+# com.demo.OrderService#getOrder [when=<always>, ..., traceId=on]
 ```
 
 这样，一个运行中的 JVM 就能对不同请求返回不同结果（任何能把 traceId 放进 MDC 的链路透传方式都可以，
@@ -246,7 +251,8 @@ curl localhost:8080/order/1                            # -> Order("trace=")
 规则可以多次写入：**同一条 `--when` 再写一次是替换**，不同条件则累积。**不带 `--when` 重新 mock 会重置该方法**，
 只保留一条默认规则 —— 这样保持了"最后一次 mock 覆盖之前"的老语义。
 
-### 三、任何条件都行，trace 只是最常用的一种
+### 三、任何条件都行，traceId 只是最常用的一种
+
 
 ```text
 # 按入参分流
@@ -256,7 +262,7 @@ mock com.demo.OrderService getOrder --when '#this.params[0] == 42L' -e 'new java
 mock com.demo.OrderService getOrder --when '#this.clazz.name.contains("Admin")' -a '#this.returnObj=null'
 
 # 按 traceId 形态分流
-mock com.demo.OrderService getOrder --when '#trace != null && #trace.length() == 32' -a '#this.json={"id":1}'
+mock com.demo.OrderService getOrder --trace-id on --when '#traceId != null && #traceId.length() == 32' -a '#this.json={"id":1}'
 ```
 
 `--when` 是**整条规则的门禁**，所以和任何选项都能组合：
@@ -270,14 +276,14 @@ mock com.demo.OrderService getOrder --when '#trace != null && #trace.length() ==
 
 ```text
 # 只有 traceId 以 kkkk 开头的请求才命中这条覆盖
-mock com.demo.OrderService getOrder --when '#trace.startsWith("kkkk")' -b '#this.returnObj=new com.demo.Order("BEFORE-CASE", 0)'
+mock com.demo.OrderService getOrder --trace-id on --when '#traceId.startsWith("kkkk")' -b '#this.returnObj=new com.demo.Order("BEFORE-CASE", 0)'
 
 # 只对某一批调用方改入参，改完继续执行真实方法体
 mock com.demo.UserService save --when '#this.params[0].name.startsWith("test-")' \
      -b '#this.params[0].name="arthas",#this.skip=false'
 ```
 
-`--when` / `-b` / `-a` 里可用的别名：`#trace` 与 `#traceId`（都指向 `#this.traceId`）、`#json`（指向 `#this.json`），
+`--when` / `-b` / `-a` 里可用的别名：`#traceId`（指向 `#this.traceId`，需要这条规则带 `--trace-id on`）、`#json`（指向 `#this.json`），
 另外 `startswith` / `endswith` 是 `startsWith` / `endsWith` 的宽松写法。
 `#this` 上可用：`params`、`clazz`、`method`、`returnObj`、`throwExp`、`json`、`skip`、`traceId`。
 
@@ -337,7 +343,7 @@ client = ArthasHttpClient("http://127.0.0.1:8080/arthas")   # 路由已由 sprin
 client.strict_off()
 client.install_mock("demo.DemoApplication$OrderService", "load",
                     after="#this.returnObj=null",
-                    when='#trace.startsWith("null-")')
+                    when='#traceId.startsWith("null-")')
 print(client.list_mocks())        # -> 规则行，含 when / strict
 client.clear_all()                # 用完清掉，行为回到真实逻辑
 ```
@@ -387,10 +393,10 @@ mvn -pl arthas-plugin test      # 单测
 mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、真实 attach、真实 HTTP）
 ```
 
-当前规模：**56 个单测 + 14 个集成测试 + 16 个 Python 契约测试**，全部通过。
+当前规模：**56 个单测 + 14 个集成测试 + 18 个 Python 契约测试**，全部通过。
 
 ```bash
-python3 tools/python-mock/test_arthas_http_client.py -v   # HTTP 客户端契约测试（16 个）
+python3 tools/python-mock/test_arthas_http_client.py -v   # HTTP 客户端契约测试（18 个）
 python3 tools/python-mock/demo_client_drives_mock.py      # 真实 attach：HTTP 下发 mock + 断言
 ```
 
@@ -414,9 +420,9 @@ python3 tools/python-mock/demo_client_drives_mock.py      # 真实 attach：HTTP
 | `springboot --list` / `--remove` / `--remove-all` | ✓ | ✓ 撤销后该路径回落 404 |
 | 代理路由与应用既有映射冲突 | ✓ | ✓ 明确报错，应用 handler 不受影响 |
 | `mock` + 原生 `watch` / `trace` 同会话串联 | - | ✓ `watch` 打印 `@String[mocked]`，`trace` 出现 `OgnlMockAdvice` |
-| `#trace` / `#this.traceId` 参与 OGNL | ✓ | ✓ traceId 被写进返回值 |
+| `#traceId` / `#this.traceId` 参与 OGNL（仅 `--trace-id on` 的规则） | ✓ | ✓ traceId 被写进返回值 |
 | 条件全部不命中回真实逻辑 | ✓ | ✓ 未匹配时返回 `origin` |
-| `mock --trace-detect` / `--list` 的 `#trace` 状态行 | ✓ | ✓ 真实 attach，输出组件探测与解析结果 |
+| `mock --trace-id detect` / `--list` 的 `traceId=on` 标记 | ✓ | ✓ 真实 attach，输出组件探测与解析结果 |
 | strict 未关闭时拒绝安装 | ✓ | ✓ 提示 `options strict false` |
 | `springboot --proxy-http`（默认 / 自定义路由） | ✓ | ✓ 真实转发到后端 |
 | 同一路由重复注入 | ✓ | ✓ 不报 `Ambiguous mapping`，转发仍可用 |
@@ -430,7 +436,7 @@ GitHub Actions 分三层跑，且**集成测试与 Python 客户端回归用的�
 2. `integration-test` job：下载上一步的 jar → 放进 `arthas-plugin/target/` → 重算并比对 sha256 →
    `test-compile` + `failsafe:integration-test`（真实增强 `arthas-core.jar`、真实 attach、真实 HTTP 断言）→
    解析 `failsafe-reports` 并**强制校验至少 14 个用例、0 失败 0 跳过**，报告作为 artifact 上传；
-3. `python-mock` job：拿上一步的 jar 制品，跑 16 个客户端契约测试 + 客户端端到端（真实 attach、真实注入路由、真实下发规则并断言）；
+3. `python-mock` job：拿上一步的 jar 制品，跑 18 个客户端契约测试 + 客户端端到端（真实 attach、真实注入路由、真实下发规则并断言）；
 4. `release` job 依赖以上 job 全部成功才会发布。
 
 ## 排错表
@@ -442,7 +448,7 @@ GitHub Actions 分三层跑，且**集成测试与 Python 客户端回归用的�
 | `No method matched: xxx` | 方法名不对，或方法是 `abstract` / `native` / 构造器 | 用 `sm com.demo.Foo bar` 确认方法 |
 | `mock --exception expression must evaluate to java.lang.Throwable` | `-e` 写成了普通值 | 用 `new java.lang.IllegalStateException("boom")` |
 | `--list` 里有规则但返回值没变 | attach 的 PID 与实际调用方不一致，或规则已被 `--clear` | 确认 PID，重新装一次 |
-| `--when` 规则一直不命中 | 那个线程里 `#trace` 是空的（没有 MDC / OTel / SkyWalking） | `mock --trace-detect`，必要时 `--trace-key tid` |
+| `--when` 规则一直不命中 | 规则没加 `--trace-id on`，或那个线程里 `#traceId` 是 null（没有 MDC / OTel / SkyWalking） | `mock --trace-id detect`；必要时 `--trace-id-key tid` |
 | 所有请求都命中同一条规则 | 最后装了一条不带 `--when` 的规则 | 只重装条件规则（或先 `--clear`） |
 | `command not found: mock` | 这份 `arthas-core.jar` 没被增强包打过 | 重新执行 `java -jar arthas-plugin-*.jar` |
 

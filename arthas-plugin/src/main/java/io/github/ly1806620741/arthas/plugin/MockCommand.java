@@ -68,11 +68,11 @@ import ognl.OgnlRuntime;
         " 11. JSON支持@type指定具体对象类型: mock com.demo.AnimalService load -j '{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}' -a '#this.returnObj=#json'\n" +
         " 12. 双层多态预解析示例(外层容器+内层元素都带@type): mock com.demo.AnimalService save -j '{\"@type\":\"com.demo.GenericListResult\",\"items\":[{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}]}' -b '#json.items[0].name=\"patched\",#this.params[0]=#json,#this.skip=false'\n" +
         " 13. 执行后抛异常: mock com.demo.PayService pay -a '#this.throwExp=new java.lang.IllegalStateException(\"支付失败\")'\n" +
-        " 14. 按 traceId 分流(#trace 自动识别 MDC/OpenTelemetry/SkyWalking): mock com.demo.OrderService getOrder --when '#trace.startsWith(\"aaaa\")' -a '#this.returnObj=new com.demo.Order(\"CASE-A\", 1)'\n" +
-        " 15. 同一方法写入多条规则, 不同 case 不同效果: mock com.demo.OrderService getOrder --when '#trace.startsWith(\"bbbb\")' -a '#this.returnObj=new com.demo.Order(\"CASE-B\", 2)'\n" +
-        " 16. 把 traceId 直接塞进返回值: mock com.demo.OrderService getOrder -a '#this.returnObj=\"trace=\"+#this.traceId'\n" +
-        " 17. 看 #trace 从哪来: mock --trace-detect (或 mock --list 末尾那一行)\n" +
-        " 18. 关掉 #trace 解析 / 指定 MDC key: mock <class> <method> --no-trace -b '...' / mock ... --trace-key requestId -b '...'\n")
+" 14. 按 traceId 分流(--trace-id on 后 #traceId 自动识别 MDC/OpenTelemetry/SkyWalking): mock com.demo.OrderService getOrder --trace-id on --when '#traceId.startsWith(\"aaaa\")' -a '#this.returnObj=new com.demo.Order(\"CASE-A\", 1)'\n" +
+" 15. 同一方法多条规则, 不同 case 不同效果: mock com.demo.OrderService getOrder --trace-id on --when '#traceId.startsWith(\"bbbb\")' -a '#this.returnObj=new com.demo.Order(\"CASE-B\", 2)'\n" +
+" 16. 把 traceId 塞进返回值: mock com.demo.OrderService getOrder --trace-id on -a '#this.returnObj=\"trace=\"+#traceId'\n" +
+" 17. 先看 traceId 藏在哪(不装规则、不改状态): mock --trace-id detect\n" +
+" 18. 关掉某条规则的解析 / 指定 MDC key: mock <class> <method> --trace-id off ... / mock ... --trace-id-key requestId --trace-id on ...\n")
 public class MockCommand extends AnnotatedCommand {
 
     private static final Logger logger = LoggerFactory.getLogger(MockCommand.class);
@@ -89,10 +89,8 @@ public class MockCommand extends AnnotatedCommand {
     private boolean list = false;
     private boolean isRegEx = false;
     private boolean verbose = false;
-    private boolean trace = false;
-    private boolean noTrace = false;
-    private String traceKey;
-    private boolean traceDetect = false;
+    private String traceId;
+    private String traceIdKey;
 
     /** 另一条命令（watch/trace 或上一次 HTTP exec）刚释放会话锁时的等待上限。 */
     private static final long LOCK_WAIT_MILLIS = 2000L;
@@ -106,28 +104,17 @@ public class MockCommand extends AnnotatedCommand {
     private static final String CGLIB_MARKER = "$$EnhancerByCGLIB$$";
     private static final String STRICT_DISABLE_HINT = "mock requires `options strict false` before installation when using OGNL/JSON; current strict=true may install successfully but fail at runtime.";
 
-    @Option(longName = "trace", flag = true)
-    @Description("Enable the #trace variable (#traceId alias) for mock expressions; it is on by default, this flag is for scripts that change it back")
-    public void setTrace(boolean trace) {
-        this.trace = trace;
+    @Option(longName = "trace-id")
+    @Description("Per-rule #traceId switch: on | off | detect. Off by default, so a rule that does not ask for it pays nothing; "
+            + "'detect' only prints where traceId could be read from and exits")
+    public void setTraceId(String traceId) {
+        this.traceId = traceId;
     }
 
-    @Option(longName = "no-trace", flag = true)
-    @Description("Skip resolving #trace for this JVM: saves the MDC/OpenTelemetry/SkyWalking lookup when no rule needs it")
-    public void setNoTrace(boolean noTrace) {
-        this.noTrace = noTrace;
-    }
-
-    @Option(longName = "trace-key")
+    @Option(longName = "trace-id-key")
     @Description("MDC key that holds the trace id, e.g. traceId / tid / requestId (default: try the common keys)")
-    public void setTraceKey(String traceKey) {
-        this.traceKey = traceKey;
-    }
-
-    @Option(longName = "trace-detect", flag = true)
-    @Description("Print which trace component is available and what #trace currently resolves to")
-    public void setTraceDetect(boolean traceDetect) {
-        this.traceDetect = traceDetect;
+    public void setTraceIdKey(String traceIdKey) {
+        this.traceIdKey = traceIdKey;
     }
 
     @Argument(index = 0, argName = "class-pattern", required = false)
@@ -173,7 +160,7 @@ public class MockCommand extends AnnotatedCommand {
     }
 
     @Option(shortName = "w", longName = "when")
-    @Description("Conditional OGNL expression: the rule only takes effect when it evaluates to true, e.g. --when '#trace.startsWith(\"aaaa\")'. "
+    @Description("Conditional OGNL expression: the rule only takes effect when it evaluates to true, e.g. --when '#traceId.startsWith(\"aaaa\")' (needs --trace-id on). "
             + "Rules are matched in registration order; a rule without --when works as fallback")
     public void setWhenOgnl(String whenOgnl) {
         this.whenOgnl = whenOgnl;
@@ -235,20 +222,21 @@ public class MockCommand extends AnnotatedCommand {
         return isRegEx;
     }
 
-    public boolean isTrace() {
-        return trace;
+    public String getTraceId() {
+        return traceId;
     }
 
-    public boolean isNoTrace() {
-        return noTrace;
+    public String getTraceIdKey() {
+        return traceIdKey;
     }
 
-    public String getTraceKey() {
-        return traceKey;
-    }
-
-    public boolean isTraceDetect() {
-        return traceDetect;
+    /** 该规则是否要求解析 {@code #traceId}（默认不要求，零开销）。 */
+    private boolean ruleTraceIdEnabled() {
+        if (traceId == null) {
+            return false;
+        }
+        String mode = traceId.trim();
+        return "on".equalsIgnoreCase(mode) || "true".equalsIgnoreCase(mode);
     }
 
     public boolean isVerbose() {
@@ -314,33 +302,38 @@ public class MockCommand extends AnnotatedCommand {
             Instrumentation inst = session.getInstrumentation();
             Class<?> runtimeAdviceClass = ensureAdviceClassesVisible(inst);
 
-            if (trace && noTrace) {
-                process.end(-1, "--trace and --no-trace cannot be used together.");
+            boolean detectTraceId = false;
+            boolean ruleTraceId = false;
+            if (traceId != null && !traceId.trim().isEmpty()) {
+                String mode = traceId.trim().toLowerCase(java.util.Locale.ROOT);
+                if ("detect".equals(mode)) {
+                    detectTraceId = true;
+                } else if ("on".equals(mode) || "true".equals(mode)) {
+                    ruleTraceId = true;
+                } else if (!"off".equals(mode) && !"false".equals(mode)) {
+                    process.end(-1, "--trace-id expects on, off or detect, but got: " + traceId);
+                    return;
+                }
+            }
+            if (traceIdKey != null && !traceIdKey.trim().isEmpty()) {
+                TraceVariableResolver.setPreferredMdcKey(traceIdKey);
+            }
+            if (detectTraceId && classPattern != null) {
+                process.end(-1, "--trace-id detect does not take class-pattern/method-pattern.");
                 return;
             }
-            if (trace) {
-                TraceVariableResolver.setEnabled(true);
-            }
-            if (noTrace) {
-                TraceVariableResolver.setEnabled(false);
-            }
-            if (traceKey != null && !traceKey.trim().isEmpty()) {
-                TraceVariableResolver.setPreferredMdcKey(traceKey);
-            }
-            if (traceDetect && classPattern == null && !list && !clear && !clearAll) {
-                EchoModel traceModel = new EchoModel();
-                traceModel.setContent(String.join("\n", TraceVariableResolver.detect()));
-                process.appendResult(traceModel);
-                process.end(0, "OK");
+            if (detectTraceId && !list && !clear && !clearAll) {
+                // 直接用 end() 返回文本：telnet 与 HTTP exec 两条通道都能拿到
+                process.end(0, String.join("\n", TraceVariableResolver.detect(inst)));
                 return;
             }
 
             if (list) {
                 String listed = formatMockList(describeRuntimeMocks(runtimeAdviceClass));
-                if (traceDetect) {
-                    listed = listed + "\n" + String.join("\n", TraceVariableResolver.detect());
+                if (detectTraceId) {
+                    listed = listed + "\n" + String.join("\n", TraceVariableResolver.detect(inst));
                 }
-                process.end(0, listed + "\n" + TraceVariableResolver.describeState());
+                process.end(0, listed);
                 return;
             }
 
@@ -510,18 +503,19 @@ public class MockCommand extends AnnotatedCommand {
 
     private static void putRuntimeMocks(Class<?> runtimeAdviceClass, Class<?> targetClass, Set<String> matchedMethods,
             MockCommand mockCommand) throws ReflectiveOperationException {
+        boolean ruleTraceId = mockCommand.ruleTraceIdEnabled();
         for (String methodName : matchedMethods) {
             if (runtimeAdviceClass == OgnlMockAdvice.class) {
                 OgnlMockAdvice.putMockConfig(targetClass, methodName, mockCommand.getBeforeOgnl(),
                         mockCommand.getAfterOgnl(), mockCommand.getJsonPayload(), mockCommand.getExceptionOgnl(),
-                        mockCommand.getWhenOgnl(), GlobalOptions.strict);
+                        mockCommand.getWhenOgnl(), GlobalOptions.strict, ruleTraceId);
                 continue;
             }
             Method method = runtimeAdviceClass.getMethod("putMockConfig", Class.class, String.class, String.class,
-                    String.class, String.class, String.class, String.class, boolean.class);
+                    String.class, String.class, String.class, String.class, boolean.class, boolean.class);
             method.invoke(null, targetClass, methodName, mockCommand.getBeforeOgnl(), mockCommand.getAfterOgnl(),
                     mockCommand.getJsonPayload(), mockCommand.getExceptionOgnl(), mockCommand.getWhenOgnl(),
-                    GlobalOptions.strict);
+                    GlobalOptions.strict, ruleTraceId);
         }
     }
 
@@ -631,7 +625,7 @@ public class MockCommand extends AnnotatedCommand {
          * 带 {@code --when} 的规则是条件规则：追加到列表，同一条表达式会被替换，多条按注册顺序匹配。</p>
          */
         public static void putMockConfig(Class<?> clz, String methodPattern, String beforeOgnl, String afterOgnl,
-                String jsonPayload, String exceptionOgnl, String whenOgnl, boolean strict) {
+                String jsonPayload, String exceptionOgnl, String whenOgnl, boolean strict, boolean traceId) {
             Map<String, List<MockConfig>> methodMocks = mockCommands.computeIfAbsent(clz,
                     key -> new ConcurrentHashMap<>());
             methodMocks.compute(methodPattern, (method, existing) -> {
@@ -645,7 +639,7 @@ public class MockCommand extends AnnotatedCommand {
                         }
                     }
                 }
-                rules.add(new MockConfig(beforeOgnl, afterOgnl, jsonPayload, exceptionOgnl, whenOgnl, strict));
+                rules.add(new MockConfig(beforeOgnl, afterOgnl, jsonPayload, exceptionOgnl, whenOgnl, strict, traceId));
                 return rules;
             });
         }
@@ -678,7 +672,8 @@ public class MockCommand extends AnnotatedCommand {
                                 + ", after=" + config.getAfterOgnl()
                                 + ", json=" + config.getJsonPayload()
                                 + ", exception=" + config.getExceptionOgnl()
-                                + ", strict=" + config.isStrict() + "]");
+                                + ", strict=" + config.isStrict()
+                                + (config.usesTraceId() ? ", traceId=on" : "") + "]");
                     }
                 }
             }
@@ -741,6 +736,7 @@ public class MockCommand extends AnnotatedCommand {
                 }
                 existingContext.setActiveMock(afterConfig);
                 try {
+                    bindTraceVariable(existingContext, afterConfig.usesTraceId());
                     bindJsonArgumentIfNecessary(existingContext, clazz, methodName, afterConfig, true);
                     getExpressionResult(afterConfig.getAfterOgnl(), existingContext, afterConfig.isStrict());
                 } catch (Throwable e) {
@@ -756,7 +752,8 @@ public class MockCommand extends AnnotatedCommand {
 
             OgnlContext ognlContext = OgnlContext.init(clazz.getClassLoader(), clazz,
                     resolveArthasMethod(clazz, methodName), target, args, null);
-            bindTraceVariable(ognlContext);
+            // 只有显式开启 --trace-id 的规则才解析 traceId，其余规则零开销
+            bindTraceVariable(ognlContext, rulesRequireTraceId(rules));
 
             MockConfig mockConfig = selectMockConfig(rules, ognlContext);
             if (mockConfig == null) {
@@ -853,7 +850,7 @@ public class MockCommand extends AnnotatedCommand {
          * mock 表达式规范化：
          * <ul>
          *   <li>{@code #json} -&gt; {@code #this.json}</li>
-         *   <li>{@code #trace} / {@code #traceId} -&gt; {@code #this.traceId}（mock --trace 注入的扩展变量，默认开启）</li>
+         *   <li>{@code #traceId} -&gt; {@code #this.traceId}（仅当该条 mock 带 {@code --trace-id on} 时才会被解析）</li>
          *   <li>{@code .startswith(} / {@code .endswith(} -&gt; {@code .startsWith(} / {@code .endsWith(}</li>
          * </ul>
          */
@@ -863,7 +860,6 @@ public class MockCommand extends AnnotatedCommand {
             }
             String normalized = normalizeJsonAlias(express);
             normalized = replaceOutsideQuotes(normalized, "#traceId", "#this.traceId", true);
-            normalized = replaceOutsideQuotes(normalized, "#trace", "#this.traceId", true);
             normalized = replaceOutsideQuotes(normalized, ".startswith(", ".startsWith(", false);
             normalized = replaceOutsideQuotes(normalized, ".endswith(", ".endsWith(", false);
             return normalized;
@@ -1085,8 +1081,20 @@ public class MockCommand extends AnnotatedCommand {
             return activeMock instanceof MockConfig ? (MockConfig) activeMock : null;
         }
 
-        private static void bindTraceVariable(OgnlContext ognlContext) {
-            if (ognlContext == null || ognlContext.getTraceId() != null) {
+        private static boolean rulesRequireTraceId(List<MockConfig> rules) {
+            if (rules == null) {
+                return false;
+            }
+            for (MockConfig rule : rules) {
+                if (rule.usesTraceId()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static void bindTraceVariable(OgnlContext ognlContext, boolean required) {
+            if (!required || ognlContext == null || ognlContext.getTraceId() != null) {
                 return;
             }
             try {
@@ -1104,15 +1112,17 @@ public class MockCommand extends AnnotatedCommand {
             private final String exceptionOgnl;
             private final String whenOgnl;
             private final boolean strict;
+            private final boolean traceId;
 
             private MockConfig(String beforeOgnl, String afterOgnl, String jsonPayload, String exceptionOgnl,
-                    String whenOgnl, boolean strict) {
+                    String whenOgnl, boolean strict, boolean traceId) {
                 this.beforeOgnl = beforeOgnl;
                 this.afterOgnl = afterOgnl;
                 this.jsonPayload = jsonPayload;
                 this.exceptionOgnl = exceptionOgnl;
                 this.whenOgnl = whenOgnl;
                 this.strict = strict;
+                this.traceId = traceId;
             }
 
             private String getBeforeOgnl() {
@@ -1137,6 +1147,10 @@ public class MockCommand extends AnnotatedCommand {
 
             private boolean isStrict() {
                 return strict;
+            }
+
+            private boolean usesTraceId() {
+                return traceId;
             }
         }
 

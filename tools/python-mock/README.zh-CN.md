@@ -33,10 +33,10 @@ client.strict_off()
 
 # 同一个方法两条规则，按 traceId 分流
 client.install_mock("demo.DemoApplication$OrderService", "load",
-                    after="#this.returnObj=null", when='#trace.startsWith("null-")')
+                    after="#this.returnObj=null", when='#traceId.startsWith("null-")', trace_id=True)
 client.install_mock("demo.DemoApplication$OrderService", "load",
                     exception='new java.lang.IllegalStateException("from-http-client")',
-                    when='#trace.startsWith("boom-")')
+                    when='#traceId.startsWith("boom-")', trace_id=True)
 
 print(client.list_mocks())   # 规则行，含 when / strict
 client.clear_all()           # 用完清掉，行为回到真实逻辑
@@ -75,7 +75,7 @@ python3 tools/python-mock/demo_client_drives_mock.py     # 需要 PATH 里有 ma
 [PASS] trace=null-1 -> 命中规则，返回空 Order  -> status=200 body=''
 [PASS] trace=other-1 -> 不命中，仍是真实值  -> {"id":7,"no":"REAL-7","amount":99.0}
 [PASS] trace=boom-1 -> 500，真实逻辑没跑  -> status=500
-[PASS] mock --list 返回 2 条规则  -> ...#load[rule 1/2] [when=#trace.startsWith("null-"), ...] | ...[rule 2/2]
+[PASS] mock --list 返回 2 条规则  -> ...#load[rule 1/2] [when=#traceId.startsWith("null-"), ...] | ...[rule 2/2]
 [PASS] 清空后 trace=null-1 返回真实值  -> {"id":7,"no":"REAL-7","amount":99.0}
 [PASS] 响应确实是密文（不是明文 JSON）  -> Z2dvs8Z7iqtgO4QsP6zQN5vwxBQU4E3osIHAp8ckk5T...
 [PASS] 撤销后明文通道 404  -> status=404

@@ -756,7 +756,7 @@ public class MockCommandTest {
     }
 
     @Test
-    @DisplayName("测试 #trace 扩展变量可用于 --when 与 -a 表达式")
+    @DisplayName("--trace-id on 后 #traceId 可用于 --when 与 -a；不开启时零开销且不解析")
     void testTraceVariableInWhenAndAfterExpression() throws Throwable {
         Instrumentation instrumentation = installInstrumentation();
 
@@ -764,13 +764,15 @@ public class MockCommandTest {
         try {
             // 用真实 SLF4J MDC 造 traceId：这正是生产里 logback/log4j2 的做法
             org.slf4j.MDC.put("traceId", "aaaa-1");
-            buildWhenMockCommand(CaseTarget.class.getName(), "value",
-                    "#trace.startsWith(\"aaaa\")", "#this.returnObj=\"trace-a:\"+#this.traceId")
-                    .process(mockCommandProcess(instrumentation));
+            MockCommand ruleA = buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#traceId.startsWith(\"aaaa\")", "#this.returnObj=\"trace-a:\"+#this.traceId");
+            ruleA.setTraceId("on");
+            ruleA.process(mockCommandProcess(instrumentation));
             org.slf4j.MDC.put("traceId", "bbbb-2");
-            buildWhenMockCommand(CaseTarget.class.getName(), "value",
-                    "#trace.startswith(\"bbbb\")", "#this.returnObj=\"trace-b:\"+#trace")
-                    .process(mockCommandProcess(instrumentation));
+            MockCommand ruleB = buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#traceId.startswith(\"bbbb\")", "#this.returnObj=\"trace-b:\"+#traceId");
+            ruleB.setTraceId("on");
+            ruleB.process(mockCommandProcess(instrumentation));
 
             org.slf4j.MDC.put("traceId", "aaaa-1");
             Assertions.assertEquals("trace-a:aaaa-1", target.value("x"));
@@ -778,7 +780,7 @@ public class MockCommandTest {
             Assertions.assertEquals("trace-b:bbbb-2", target.value("x"));
 
             org.slf4j.MDC.remove("traceId");
-            Assertions.assertNull(TraceVariableResolver.resolve(), "#trace 应随 MDC 一起消失");
+            Assertions.assertNull(TraceVariableResolver.resolve(), "#traceId 应随 MDC 一起消失");
             Assertions.assertEquals("origin:x", target.value("x"),
                     "没有 traceId 时规则不命中，应保持原逻辑");
         } finally {
@@ -814,8 +816,8 @@ public class MockCommandTest {
     }
 
     @Test
-    @DisplayName("mock --trace-detect 的探测输出与 --list 末尾的 #trace 状态行")
-    void testTraceDetectAndListFooter() {
+    @DisplayName("mock --trace-id detect 的探测输出与按条开启的 --list 标记")
+    void testTraceDetectAndListFooter() throws Throwable {
         TraceVariableResolver.setPreferredMdcKey("tid");
         try {
             org.slf4j.MDC.put("tid", "traced-42");
@@ -824,17 +826,39 @@ public class MockCommandTest {
             Assertions.assertTrue(detection.contains("mdc key"), () -> "未输出当前 MDC key: " + detection);
             Assertions.assertTrue(detection.contains("resolved      : traced-42"), () -> "未解析到 MDC 里的值: " + detection);
 
-            String footer = TraceVariableResolver.describeState();
-            Assertions.assertTrue(footer.startsWith("#trace: enabled"), () -> footer);
-            Assertions.assertTrue(footer.contains("mdc-key=tid"), () -> footer);
-            Assertions.assertTrue(footer.contains("current=traced-42"), () -> footer);
-
-            TraceVariableResolver.setEnabled(false);
+            Instrumentation instrumentation = installInstrumentation();
+            CaseTarget target = new CaseTarget();
             try {
-                Assertions.assertNull(TraceVariableResolver.resolve(), "--no-trace 生效后应不再解析");
-                Assertions.assertTrue(TraceVariableResolver.describeState().startsWith("#trace: disabled"));
+                // 默认不开启：规则里写 #traceId 也不会命中，行为保持原逻辑
+                buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                        "#traceId.startsWith(\"aaaa\")", "#this.returnObj=\"should-not-happen\"")
+                        .process(mockCommandProcess(instrumentation));
+                Assertions.assertEquals("origin:x", target.value("x"), "#traceId 默认关闭，条件规则不应命中原逻辑");
+
+                // 显式 --trace-id on 后才解析，并且在 --list 里能看到 traceId=on
+                MockCommand traced = buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                        "#traceId.startsWith(\"aaaa\")", "#this.returnObj=\"should-not-happen\"");
+                traced.setTraceId("off");
+                traced.process(mockCommandProcess(instrumentation));
+                MockCommand listed = new MockCommand();
+                listed.setList(true);
+                CommandProcess listProcess = mockCommandProcess(instrumentation);
+                listed.process(listProcess);
+                Mockito.verify(listProcess).end(Mockito.eq(0), Mockito.argThat(message ->
+                        message != null && message.contains("when=#traceId.startsWith(\"aaaa\")")
+                                && !message.contains("traceId=on")));
+
+                MockCommand enabled = buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                        "#traceId.startsWith(\"traced\")", "#this.returnObj=\"traced\"");
+                enabled.setTraceId("on");
+                enabled.process(mockCommandProcess(instrumentation));
+                Assertions.assertEquals("traced", target.value("x"), "--trace-id on 后应命中");
+                CommandProcess listTraceProcess = mockCommandProcess(instrumentation);
+                listed.process(listTraceProcess);
+                Mockito.verify(listTraceProcess).end(Mockito.eq(0), Mockito.argThat(message ->
+                        message != null && message.contains("traceId=on")));
             } finally {
-                TraceVariableResolver.setEnabled(true);
+                clearMock(instrumentation, CaseTarget.class.getName(), "value");
             }
         } finally {
             org.slf4j.MDC.remove("tid");

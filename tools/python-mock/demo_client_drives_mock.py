@@ -87,8 +87,10 @@ def main(argv=None):
         check("options strict false", client.strict_off().ok)
 
         step("4. 客户端下发 mock 规则，再按 traceId 验证")
+        detection = client.detect_trace_id()
+        check("mock --trace-id detect 能看到 traceId 来源", "MDC(slf4j)" in detection.text, detection.text.replace("\n", " | "))
         installed = client.install_mock(TARGET, "load", after="#this.returnObj=null",
-                                        when='#trace.startsWith("null-")')
+                                        when='#traceId.startsWith("null-")', trace_id=True)
         check("规则 1 真的装上了", "Mock installed." in installed.text, installed.text.replace("\n", " "))
         status, body = http(app.url("/order/7"), trace="null-1")
         check("trace=null-1 -> 命中规则，返回空 Order", status == 200 and "REAL-7" not in body,
@@ -99,7 +101,7 @@ def main(argv=None):
 
         installed = client.install_mock(TARGET, "load",
                                         exception='new java.lang.IllegalStateException("from-http-client")',
-                                        when='#trace.startsWith("boom-")')
+                                        when='#traceId.startsWith("boom-")', trace_id=True)
         check("规则 2 真的装上了", "Mock installed." in installed.text, installed.text.replace("\n", " "))
         status, body = http(app.url("/order/7"), trace="boom-1")
         # Spring hides the exception message behind Tomcat's error page, so read the app log for the proof
@@ -121,9 +123,8 @@ def main(argv=None):
               all("when=" in rule for rule in rules) and any("null-" in rule for rule in rules)
               and any("boom-" in rule for rule in rules), " | ".join(rules))
         check("规则里带 strict=false", all("strict=false" in rule for rule in rules), " | ".join(rules))
-        state = client.trace_state()
-        check("mock --list 末尾带 #trace 状态行", state is not None and state.startswith("#trace: enabled"),
-              str(state))
+        check("只有开启的规则带 traceId=on 标记",
+              all("traceId=on" in rule for rule in rules), " | ".join(rules))
 
         step("5. 客户端清理，行为回到真实逻辑")
         client.clear_all()

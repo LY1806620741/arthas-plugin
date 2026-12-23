@@ -53,7 +53,7 @@
     <span class="brand">arthas-plugin</span>
     <nav>
       <a href="#mock">mock</a>
-      <a href="#trace">--when + #trace</a>
+      <a href="#trace">--when + #traceId</a>
       <a href="#springboot">springboot</a>
       <a href="#chain">chain</a>
       <a href="#client">py client</a>
@@ -69,7 +69,7 @@
     <p class="tag">
       An <strong>Arthas 4.1.7 enhancement pack</strong> that adds three commands to
       <a href="https://github.com/alibaba/arthas">Arthas</a>: <code>mock</code> (rewrite returns, throw, rewrite args —
-      with per-trace-id routing and a built-in <code>#trace</code> variable), and
+      with per-trace-id routing and a <code>#traceId</code> variable that is off by default), and
       <code>springboot</code> (expose the Arthas console through your own Spring MVC port, and remove it again).
     </p>
     <div class="badges">
@@ -86,7 +86,7 @@
   <section class="grid">
     <div class="card"><h4>mock</h4><p>Return a fake value, throw a fake exception, or rewrite arguments. No restart, no redeploy.</p></div>
     <div class="card"><h4>mock --when</h4><p>Route by trace id or any OGNL condition. Many rules per method; first match wins, no match runs the real body.</p></div>
-    <div class="card"><h4>#trace</h4><p>Finds the current trace id from MDC / OpenTelemetry / SkyWalking. It is a switch on <code>mock</code>: on by default, adjustable with <code>--trace-key</code> / <code>--no-trace</code> / <code>--trace-detect</code>.</p></div>
+    <div class="card"><h4>#traceId</h4><p>Finds the current trace id from MDC / OpenTelemetry / SkyWalking. Off by default and free unless asked: one rule opts in with <code>--trace-id on</code>; <code>mock --trace-id detect</code> only probes.</p></div>
     <div class="card"><h4>springboot</h4><p>Injects <code>/arthas/**</code> into your Spring MVC app. List it, remove it, never clobber your own mapping.</p></div>
   </section>
 
@@ -95,7 +95,7 @@
 unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
 
 <span class="o"># 2. patch arthas-core.jar (original kept as arthas-core.jar.bak)</span>
-java -jar /path/to/arthas-plugin-0.0.4.jar
+java -jar /path/to/arthas-plugin-0.0.5.jar
 
 <span class="o"># 3. attach as usual, then disable strict mode for OGNL</span>
 ./as.sh
@@ -114,24 +114,22 @@ curl -s localhost:8080/order/1
   <p>Want the real logic to run and only the result replaced? Use <code>-a</code> instead of <code>-b</code>.</p>
 
   <h2 id="trace">Demo 2 — different answers for different trace ids</h2>
-  <p><code>#trace</code> is a switch on <code>mock</code>, not a separate command. Ask the JVM where trace ids live,
-  then install two conditional rules on the same method:</p>
-  <pre><span class="p">[arthas@2371]$</span> mock --trace-detect
-enabled       : true
+  <p><code>#traceId</code> only works on rules that ask for it with <code>--trace-id on</code>.
+  <code>mock --trace-id detect</code> first tells you where this JVM keeps the id:</p>
+  <pre><span class="p">[arthas@2371]$</span> mock --trace-id detect
 mdc key       : &lt;auto&gt;
 MDC(slf4j)    : available, keys=[]
 OpenTelemetry : not found
 SkyWalking    : not found
 resolved      : &lt;none&gt;
+<span class="c"># ^ 刚启动、还没请求时的样子：MDC 可用但空。请求带 trace id 后 resolved 会变成实际值。</span>
 
-<span class="c">OK</span>
-
-<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --when '#trace.startsWith("aaaa")' -a '#this.returnObj=new java.lang.String("VIP")'
-<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --when '#trace.startsWith("bbbb")' -a '#this.returnObj=new java.lang.String("EMPTY")'
+<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id on --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new java.lang.String("VIP")'
+<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id on --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=new java.lang.String("EMPTY")'
 <span class="p">[arthas@2371]$</span> mock --list
 <span class="c">Active mocks:</span>
-...TraceTarget#value[rule 1/2] [when=#trace.startsWith("aaaa"), before=null, after=#this.returnObj=new java.lang.String("VIP"), json=null, exception=null, strict=false]
-...TraceTarget#value[rule 2/2] [when=#trace.startsWith("bbbb"), before=null, after=#this.returnObj=new java.lang.String("EMPTY"), json=null, exception=null, strict=false]</pre>
+...TraceTarget#value[rule 1/2] [when=#traceId.startsWith("aaaa"), before=null, after=#this.returnObj=new java.lang.String("VIP"), json=null, exception=null, strict=false, traceId=on]
+...TraceTarget#value[rule 2/2] [when=#traceId.startsWith("bbbb"), before=null, after=#this.returnObj=new java.lang.String("EMPTY"), json=null, exception=null, strict=false, traceId=on]</pre>
   <div class="note">
     Captured from a real attach (<code>mvn verify</code> artifact run). Both rules coexist;
     requests whose trace id matches neither condition execute the original method body untouched.
@@ -192,10 +190,10 @@ from arthas_http_client import ArthasHttpClient
 client = ArthasHttpClient("http://127.0.0.1:$APP/arthas")
 client.strict_off()
 client.install_mock("demo.DemoApplication$OrderService", "load",
-                    after="#this.returnObj=null", when='#trace.startsWith("null-")')
+                    after="#this.returnObj=null", when='#traceId.startsWith("null-")', trace_id=True)
 client.install_mock("demo.DemoApplication$OrderService", "load",
                     exception='new java.lang.IllegalStateException("from-http-client")',
-                    when='#trace.startsWith("boom-")')
+                    when='#traceId.startsWith("boom-")', trace_id=True)
 print(client.list_mocks())
 
 <span class="p">$</span> curl -s -o /dev/null -w '%{http_code}\n' '127.0.0.1:$APP/order/7' -H 'X-Trace-Id: null-1'
@@ -207,7 +205,7 @@ print(client.list_mocks())
 
 <span class="p">$</span> python3 tools/python-mock/demo_client_drives_mock.py
 [PASS] plain route /arthas/**  -&gt; Route injected successfully: /arthas/** -&gt; 127.0.0.1:50149
-[PASS] mock --list returns 2 rules  -&gt; ...#load[rule 1/2] [when=#trace.startsWith("null-"), ...] | ...[rule 2/2] [...]
+[PASS] mock --list returns 2 rules  -&gt; ...#load[rule 1/2] [when=#traceId.startsWith("null-"), ..., traceId=on] | ...[rule 2/2] [...]
 [PASS] after clear, trace=null-1 returns the real value  -&gt; {"id":7,"no":"REAL-7","amount":99.0}
 [PASS] the response really is ciphertext  -&gt; Z2dvs8Z7iqtgO4QsP6zQN5vwxBQU4E3osIHAp8ckk5T...
 ALL CHECKS PASSED</pre>
@@ -230,7 +228,7 @@ ALL CHECKS PASSED</pre>
     <tr><th>Scenario</th><th>Real attach</th></tr>
     <tr><td><code>-b</code> / <code>-a</code> / <code>-e</code> / <code>-j</code></td><td>✓ response or 500 changes</td></tr>
     <tr><td><code>--when</code> multi-rule routing by trace id</td><td>✓ VIP / EMPTY / original</td></tr>
-    <tr><td><code>mock --trace-detect</code></td><td>✓ prints adapters and resolved id</td></tr>
+    <tr><td><code>mock --trace-id detect</code></td><td>✓ prints adapters and resolved id</td></tr>
     <tr><td><code>springboot --proxy-http</code> + AES</td><td>✓ forwards and decrypts</td></tr>
     <tr><td><code>springboot --list</code> / <code>--remove</code></td><td>✓ 404 after removal</td></tr>
     <tr><td>Route conflicts with app mapping</td><td>✓ rejected, app handler intact</td></tr>

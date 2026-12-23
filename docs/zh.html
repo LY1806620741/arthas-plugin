@@ -52,7 +52,7 @@
     <span class="brand">arthas-plugin</span>
     <nav>
       <a href="#mock">mock</a>
-      <a href="#trace">--when + #trace</a>
+      <a href="#trace">--when + #traceId</a>
       <a href="#springboot">springboot</a>
       <a href="#chain">串联</a>
       <a href="#client">py 客户端</a>
@@ -67,7 +67,7 @@
     <h1>改运行中的 JVM，然后干净地改回来。</h1>
     <p class="tag">
       给 <a href="https://github.com/alibaba/arthas">Arthas</a> 4.1.7 加两个命令的<strong>增强包</strong>：
-      <code>mock</code>（改返回值 / 抛异常 / 改入参，支持按 traceId 分流，表达式里直接用 <code>#trace</code>）、
+      <code>mock</code>（改返回值 / 抛异常 / 改入参，支持按 traceId 分流，表达式里用 <code>#traceId</code>，按条开启）、
       <code>springboot</code>（把 Arthas 控制台从应用自己的端口代理出来，也能干净撤销）。
     </p>
     <div class="badges">
@@ -84,7 +84,7 @@
   <section class="grid">
     <div class="card"><h4>mock</h4><p>运行中改返回值、抛异常、改入参。不重启、不发版、不改代码。</p></div>
     <div class="card"><h4>mock --when</h4><p>按 traceId 或任意 OGNL 条件分流；同一方法可挂多条规则，第一个命中的生效，都不命中就跑真实逻辑。</p></div>
-    <div class="card"><h4>#trace</h4><p>从 MDC / OpenTelemetry / SkyWalking 里找出当前 traceId，是 <code>mock</code> 的开关：默认开，<code>--trace-key</code> / <code>--no-trace</code> / <code>--trace-detect</code> 可调。</p></div>
+    <div class="card"><h4>#traceId</h4><p>从 MDC / OpenTelemetry / SkyWalking 里找出当前 traceId。默认关闭、零开销：哪条规则要它就加 <code>--trace-id on</code>；<code>mock --trace-id detect</code> 只探测不改状态。</p></div>
     <div class="card"><h4>springboot</h4><p>往应用注入 <code>/arthas/**</code>；可列出、可撤销，冲突时拒绝注册而不是覆盖你的映射。</p></div>
   </section>
 
@@ -93,7 +93,7 @@
 unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
 
 <span class="o"># 2. 增强 arthas-core.jar（原文件备份为 arthas-core.jar.bak）</span>
-java -jar /path/to/arthas-plugin-0.0.4.jar
+java -jar /path/to/arthas-plugin-0.0.5.jar
 
 <span class="o"># 3. 照常 attach，然后关掉 strict（OGNL mock 需要）</span>
 ./as.sh
@@ -112,22 +112,21 @@ curl -s localhost:8080/order/1
   <p>想保留真实逻辑、只替换结果，把 <code>-b</code> 换成 <code>-a</code>。</p>
 
   <h2 id="trace">演示二：不同 traceId 走不同 mock</h2>
-  <pre><span class="p">[arthas@2371]$</span> mock --trace-detect
-enabled       : true
+  <p><code>#traceId</code> 只在带 <code>--trace-id on</code> 的规则上生效；<code>mock --trace-id detect</code> 先告诉你这个 JVM 的 traceId 从哪来。</p>
+  <pre><span class="p">[arthas@2371]$</span> mock --trace-id detect
 mdc key       : &lt;auto&gt;
 MDC(slf4j)    : available, keys=[]
 OpenTelemetry : not found
 SkyWalking    : not found
 resolved      : &lt;none&gt;
+<span class="c"># ^ 刚启动、还没请求时的样子：MDC 可用但空。请求带 traceId 后 resolved 会变成实际值。</span>
 
-<span class="c">OK</span>
-
-<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --when '#trace.startsWith("aaaa")' -a '#this.returnObj=new java.lang.String("VIP")'
-<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --when '#trace.startsWith("bbbb")' -a '#this.returnObj=new java.lang.String("EMPTY")'
+<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id on --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new java.lang.String("VIP")'
+<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id on --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=new java.lang.String("EMPTY")'
 <span class="p">[arthas@2371]$</span> mock --list
 <span class="c">Active mocks:</span>
-...TraceTarget#value[rule 1/2] [when=#trace.startsWith("aaaa"), before=null, after=#this.returnObj=new java.lang.String("VIP"), json=null, exception=null, strict=false]
-...TraceTarget#value[rule 2/2] [when=#trace.startsWith("bbbb"), before=null, after=#this.returnObj=new java.lang.String("EMPTY"), json=null, exception=null, strict=false]</pre>
+...TraceTarget#value[rule 1/2] [when=#traceId.startsWith("aaaa"), before=null, after=#this.returnObj=new java.lang.String("VIP"), json=null, exception=null, strict=false, traceId=on]
+...TraceTarget#value[rule 2/2] [when=#traceId.startsWith("bbbb"), before=null, after=#this.returnObj=new java.lang.String("EMPTY"), json=null, exception=null, strict=false, traceId=on]</pre>
   <div class="note">
     以上为真实 attach 抓取（<code>mvn verify</code> 制品运行）。两条规则并存；traceId 都不匹配时方法体原样执行。
   </div>
@@ -185,10 +184,10 @@ from arthas_http_client import ArthasHttpClient
 client = ArthasHttpClient("http://127.0.0.1:$APP/arthas")
 client.strict_off()
 client.install_mock("demo.DemoApplication$OrderService", "load",
-                    after="#this.returnObj=null", when='#trace.startsWith("null-")')
+                    after="#this.returnObj=null", when='#traceId.startsWith("null-")', trace_id=True)
 client.install_mock("demo.DemoApplication$OrderService", "load",
                     exception='new java.lang.IllegalStateException("from-http-client")',
-                    when='#trace.startsWith("boom-")')
+                    when='#traceId.startsWith("boom-")', trace_id=True)
 print(client.list_mocks())
 
 <span class="p">$</span> curl -s -o /dev/null -w '%{http_code}\n' '127.0.0.1:$APP/order/7' -H 'X-Trace-Id: null-1'
@@ -200,7 +199,7 @@ print(client.list_mocks())
 
 <span class="p">$</span> python3 tools/python-mock/demo_client_drives_mock.py
 [PASS] 明文路由 /arthas/**  -&gt; Route injected successfully: /arthas/** -&gt; 127.0.0.1:50149
-[PASS] mock --list 返回 2 条规则  -&gt; ...#load[rule 1/2] [when=#trace.startsWith("null-"), ...] | ...[rule 2/2] [...]
+[PASS] mock --list 返回 2 条规则  -&gt; ...#load[rule 1/2] [when=#traceId.startsWith("null-"), ..., traceId=on] | ...[rule 2/2] [...]
 [PASS] 清空后 trace=null-1 返回真实值  -&gt; {"id":7,"no":"REAL-7","amount":99.0}
 [PASS] 响应确实是密文（不是明文 JSON）  -&gt; Z2dvs8Z7iqtgO4QsP6zQN5vwxBQU4E3osIHAp8ckk5T...
 ALL CHECKS PASSED</pre>
@@ -222,7 +221,7 @@ ALL CHECKS PASSED</pre>
     <tr><th>场景</th><th>真实 attach 回归</th></tr>
     <tr><td><code>-b</code> / <code>-a</code> / <code>-e</code> / <code>-j</code></td><td>✓ 响应变化或 500</td></tr>
     <tr><td><code>--when</code> 按 traceId 分流</td><td>✓ VIP / EMPTY / 原始值</td></tr>
-    <tr><td><code>mock --trace-detect</code></td><td>✓ 打印适配器与解析结果</td></tr>
+    <tr><td><code>mock --trace-id detect</code></td><td>✓ 打印适配器与解析结果</td></tr>
     <tr><td><code>springboot --proxy-http</code> + AES</td><td>✓ 真实转发与解密</td></tr>
     <tr><td><code>springboot --list</code> / <code>--remove</code></td><td>✓ 撤销后 404</td></tr>
     <tr><td>与应用既有映射冲突</td><td>✓ 拒绝注册，应用 handler 正常</td></tr>

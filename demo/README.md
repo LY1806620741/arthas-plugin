@@ -16,9 +16,10 @@ curl -s localhost:8080/order/1 -H 'X-Trace-Id: aaaa-1'
 
 - `-b '#this.returnObj=new demo.DemoApplication$Order(1L,"MOCK-1",0.01)'` → body skipped, fake order returned
 - `-a '#this.returnObj=null'` → real logic runs, return value replaced
-- `--when '#trace.startsWith("aaaa")'` → routing by the trace id put into MDC by `OrderController`
+- `--trace-id on --when '#traceId.startsWith("aaaa")'` → routing by the trace id put into MDC by `OrderController`
+  (`#traceId` is off by default; only rules with `--trace-id on` resolve it)
 
-`X-Trace-Id` is copied into SLF4J MDC under the key `traceId`, which is exactly what `mock`'s `#trace` variable reads.
+`X-Trace-Id` is copied into SLF4J MDC under the key `traceId`, which is exactly what `mock`'s `#traceId` variable reads (when the rule opts in with `--trace-id on`).
 
 ## Full chain without building anything by hand
 

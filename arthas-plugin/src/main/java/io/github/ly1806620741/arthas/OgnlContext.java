@@ -50,7 +50,7 @@ public class OgnlContext {
 
     /**
      * 当前线程的链路 traceId，由 TraceVariableResolver 在表达式执行前注入。
-     * OGNL 里写作 {@code #trace} / {@code #traceId}（会被规范化为 {@code #this.traceId}）。
+     * OGNL 里写作 {@code #traceId}（会被规范化为 {@code #this.traceId}），仅对该条 mock 带 {@code --trace-id on} 时解析。
      */
     public String traceId;
 
