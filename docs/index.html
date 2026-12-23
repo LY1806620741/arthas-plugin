@@ -95,7 +95,7 @@
 unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
 
 <span class="o"># 2. patch arthas-core.jar (original kept as arthas-core.jar.bak)</span>
-java -jar /path/to/arthas-plugin-0.0.1.jar
+java -jar /path/to/arthas-plugin-0.0.2.jar
 
 <span class="o"># 3. attach as usual, then disable strict mode for OGNL</span>
 ./as.sh
@@ -240,31 +240,6 @@ ALL CHECKS PASSED</pre>
     <tr><td>Route conflicts with app mapping</td><td>✓ rejected, app handler intact</td></tr>
     <tr><td>mock + <code>watch</code> + <code>trace</code> chain</td><td>✓ mocked value and advice observed</td></tr>
   </table>
-
-  <h2 id="fallback">When bytecode is off limits</h2>
-  <p>
-    <code>mock</code> needs attach + retransform. If the container has no ptrace rights, the JVM runs with
-    <code>-XX:+DisableAttachMechanism</code>, it is a native image, or the target method is <code>final</code> /
-    inlined and refuses to change, move the fake one level up to HTTP:
-    <code>tools/python-mock</code> is a mock server that needs nothing but the Python standard library.
-  </p>
-  <pre>python3 tools/python-mock/mock_server.py --port 19090
-
-<span class="o"># leave the app alone, hand /ext/** to it (prefix stripped: /ext/order/7 -> /order/7)</span>
-java -jar arthas-boot.jar -c 'springboot --proxy-http --route /ext/** --target-port 19090'
-
-<span class="o"># same endpoint, the trace id picks the case</span>
-curl -s '127.0.0.1:8080/ext/order/7' -H 'X-Trace-Id: demo-1'
-<span class="c">{"id": 7, "no": "MOCK-demo-1", "amount": 0.01, "source": "python-mock"}</span>
-curl -s -o /dev/null -w '%{http_code}\n' '127.0.0.1:8080/ext/order/7' -H 'X-Trace-Id: regression-abc'
-<span class="c">503</span></pre>
-  <p>
-    Add <code>--encrypt</code> to that route when you need ciphertext; the client decrypts with
-    <code>tools/python-mock/aes.py</code> (stdlib AES-128-CBC + Base64, same wire format as the plugin).<br>
-    An unmatched call returns a 404 default, so an unexpected request cannot silently look like success.
-    Full guide: <a href="https://github.com/LY1806620741/arthas-plugin/blob/master/tools/python-mock/README.md">tools/python-mock</a>;
-    seven-step end-to-end: <code>python3 tools/python-mock/demo_springboot_proxy.py</code>.
-  </p>
 
   <h2 id="run-demo">Run the demo app locally</h2>
   <pre>git clone https://github.com/LY1806620741/arthas-plugin.git

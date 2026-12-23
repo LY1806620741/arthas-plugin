@@ -23,12 +23,11 @@ curl -s localhost:8080/order/1 -H 'X-Trace-Id: aaaa-1'
 ## Full chain without building anything by hand
 
 ```bash
-python3 tools/python-mock/demo_springboot_proxy.py
+python3 tools/python-mock/demo_client_drives_mock.py
 ```
 
-That script packages the plugin and this app if needed, unpacks Arthas into `.cache/`, starts the app, starts the
-zero-dependency Python mock, injects `/ext/**` with `springboot --proxy-http`, verifies case switching per trace id,
-withdraws the route with `--remove` and stops Arthas — seven steps, all real HTTP.
+That script packages the plugin and this app if needed, unpacks Arthas into `.cache/`, starts the app, attaches, injects
+`/arthas/**` and `/diag/**` with `springboot --proxy-http`, then drives `mock` through the Python HTTP client and
+asserts per trace id before revoking the routes and stopping Arthas.
 
-This is also the fallback path when the JVM cannot be instrumented at all: see
-[`tools/python-mock/README.md`](../tools/python-mock/README.md).
+Client details: [`tools/python-mock/README.md`](../tools/python-mock/README.md).

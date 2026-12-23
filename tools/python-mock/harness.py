@@ -1,17 +1,14 @@
 # -*- coding: utf-8 -*-
 """Shared harness for the python demos: build, launch, attach, HTTP.
 
-Imported by demo_client_drives_mock.py (the client role) and
-demo_springboot_proxy.py (the stand-in role). Nothing in here decides what a
-demo asserts, it only provides processes, ports, HTTP helpers and PASS/FAIL
+Imported by demo_client_drives_mock.py. Nothing in here decides what a demo
+asserts, it only provides processes, ports, HTTP helpers and PASS/FAIL
 reporting.
 """
 
 
-import argparse
 import glob
 import re
-import json
 import os
 import shutil
 import socket
@@ -27,16 +24,6 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 MODULE = os.path.join(REPO, "arthas-plugin")
 DEMO = os.path.join(REPO, "demo", "springboot-demo")
 CACHE = os.path.join(REPO, ".cache", "python-mock-demo")
-CASES = os.path.join(HERE, "cases.json")
-
-sys.path.insert(0, HERE)
-import aes  # noqa: E402  (sibling stdlib-only module, no third-party crypto)
-ROUTE = "/ext/**"
-PREFIX = "/ext"
-ENC_ROUTE = "/enc/**"
-ENC_PREFIX = "/enc"
-ENC_KEY = "demo-key"          # the plugin zero-pads/truncates to 16 bytes
-ENC_IV = "0123456789abcdef"
 
 failures = []
 
@@ -229,35 +216,6 @@ class App(object):
             self.process.terminate()
             try:
                 self.process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-
-
-class Mock(object):
-    def __init__(self, log_path):
-        self.log_path = log_path
-        handle = open(log_path, "w", encoding="utf-8")
-        self.process = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_server.py"),
-                                         "--port", "0", "--cases", CASES],
-                                        cwd=REPO, stdout=subprocess.PIPE, stderr=handle, text=True)
-        self.port = None
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            line = self.process.stdout.readline()
-            if not line:
-                break
-            say("  " + line.strip())
-            if "LISTENING" in line:
-                self.port = int(line.strip().split(":")[-1])
-                break
-        if self.port is None:
-            raise SystemExit("python mock 未启动，见 " + log_path)
-
-    def stop(self):
-        if self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.process.kill()
 
