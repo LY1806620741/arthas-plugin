@@ -5,3 +5,6 @@ arthas-plugin/.arthas
 arthas-plugin/.arthas-source
 arthas-output
 .cache
+demo/springboot-demo/target
+__pycache__/
+*.pyc
