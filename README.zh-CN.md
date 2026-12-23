@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#环境要求)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#环境要求)
-[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90%20%2B%2014%20py-brightgreen.svg)](#回归测试)
+[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90%20%2B%2016%20py-brightgreen.svg)](#回归测试)
 [![English](https://img.shields.io/badge/README-English-blue.svg)](README.md)
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
@@ -13,7 +13,7 @@
 - **`v-trace`**：探测当前线程的链路上下文，并把它暴露成 `mock` 的 `#trace` 变量。自动适配 **OpenTelemetry**、**SkyWalking**、**SLF4J MDC**。
 - **`springboot`**：把 Arthas 的 HTTP 控制台通过 Spring MVC 应用自己的端口代理出来，可选 AES 加密；路由可运行时列出 / 撤销，且不会静默覆盖应用自己的映射。
 
-交付物只有一个 jar：`arthas-plugin-0.0.2.jar`，作用是**增强官方 `arthas-core.jar`**。
+交付物只有一个 jar：`arthas-plugin-0.0.3.jar`，作用是**增强官方 `arthas-core.jar`**。
 
 > English version: [README.md](README.md) · **文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html>** · **可运行的演示工程：[`demo/springboot-demo`](demo/springboot-demo)**
 
@@ -43,7 +43,7 @@
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. 执行增强包（替换 arthas-core.jar，原文件备份为 arthas-core.jar.bak）
-java -jar /path/to/arthas-plugin-0.0.2.jar
+java -jar /path/to/arthas-plugin-0.0.3.jar
 
 # 3. 照常启动 Arthas，attach 到你的应用
 ./as.sh          # 或 java -jar arthas-boot.jar
@@ -53,7 +53,7 @@ java -jar /path/to/arthas-plugin-0.0.2.jar
 
 ```text
 version        4.1.7
-plugin_version 0.0.2 (2026-12-24 00:07:00 +08:00)
+plugin_version 0.0.3 (2026-12-24 00:07:00 +08:00)
 ```
 
 `mock` 走 OGNL 求值，先关掉 strict（每个会话关一次即可）：
@@ -345,7 +345,9 @@ client.clear_all()                # 用完清掉，行为回到真实逻辑
 ```
 
 写用例时就是"下发 → 请求应用 → 断言"三步，失败信息直接来自 `CommandResult`（`state`、原始 JSON、行文本）。
-密文通道一样用，把 key/iv 传进去即可；`ArthasCommandError` 会带出控制台的原话，不会静默失败：
+密文通道一样用，把 key/iv 传进去即可；`ArthasCommandError` 会带出控制台的原话，不会静默失败。
+连续下发命令偶尔会撞上 Arthas 的会话锁（`someone else is enhancing classes`）：插件侧最多等 2 秒，
+客户端也会自动重试 3 次，脚本里不用自己写重试。
 
 ```python
 enc = ArthasHttpClient("http://127.0.0.1:8080/diag", key="demo-key", iv="0123456789abcdef")
@@ -387,10 +389,10 @@ mvn -pl arthas-plugin test      # 单测
 mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、真实 attach、真实 HTTP）
 ```
 
-当前规模：**56 个单测 + 14 个集成测试 + 14 个 Python 契约测试**，全部通过。
+当前规模：**56 个单测 + 14 个集成测试 + 16 个 Python 契约测试**，全部通过。
 
 ```bash
-python3 tools/python-mock/test_arthas_http_client.py -v   # HTTP 客户端契约测试（14 个）
+python3 tools/python-mock/test_arthas_http_client.py -v   # HTTP 客户端契约测试（16 个）
 python3 tools/python-mock/demo_client_drives_mock.py      # 真实 attach：HTTP 下发 mock + 断言
 ```
 
@@ -430,7 +432,7 @@ GitHub Actions 分三层跑，且**集成测试与 Python 客户端回归用的�
 2. `integration-test` job：下载上一步的 jar → 放进 `arthas-plugin/target/` → 重算并比对 sha256 →
    `test-compile` + `failsafe:integration-test`（真实增强 `arthas-core.jar`、真实 attach、真实 HTTP 断言）→
    解析 `failsafe-reports` 并**强制校验至少 14 个用例、0 失败 0 跳过**，报告作为 artifact 上传；
-3. `python-mock` job：拿上一步的 jar 制品，跑 14 个客户端契约测试 + 客户端端到端（真实 attach、真实注入路由、真实下发规则并断言）；
+3. `python-mock` job：拿上一步的 jar 制品，跑 16 个客户端契约测试 + 客户端端到端（真实 attach、真实注入路由、真实下发规则并断言）；
 4. `release` job 依赖以上 job 全部成功才会发布。
 
 ## 排错表

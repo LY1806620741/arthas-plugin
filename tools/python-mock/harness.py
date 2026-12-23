@@ -8,6 +8,7 @@ reporting.
 
 
 import glob
+import hashlib
 import re
 import os
 import shutil
@@ -135,12 +136,23 @@ def arthas_version():
     raise SystemExit("pom.xml 中找不到 arthas.version")
 
 
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def ensure_arthas_home(plugin_jar):
     """Unpack arthas-bin.zip and merge the plugin into arthas-core.jar, once."""
     home = os.path.join(CACHE, "arthas-home")
     marker = os.path.join(home, ".enhanced")
+    fingerprint = _sha256(plugin_jar)
     if os.path.isfile(marker):
-        return home
+        with open(marker, "r", encoding="utf-8") as handle:
+            if handle.read().strip() == fingerprint:
+                return home
 
     zip_candidates = [os.path.join(MODULE, "target", "arthas-bin.zip")]
     version = arthas_version()
@@ -164,7 +176,8 @@ def ensure_arthas_home(plugin_jar):
                        log_path=os.path.join(CACHE, "merge.log"))
     if code != 0:
         raise SystemExit("增强 arthas-core.jar 失败，见 %s\n%s" % (os.path.join(CACHE, "merge.log"), output[-2000:]))
-    open(marker, "w").close()
+    with open(marker, "w", encoding="utf-8") as handle:
+        handle.write(fingerprint)
     return home
 
 

@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#requirements)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#requirements)
-[![Tests](https://img.shields.io/badge/tests-56%20unit%20%2B%2014%20integration%20%2B%2014%20py-brightgreen.svg)](#regression-tests)
+[![Tests](https://img.shields.io/badge/tests-56%20unit%20%2B%2014%20integration%20%2B%2016%20py-brightgreen.svg)](#regression-tests)
 [![中文](https://img.shields.io/badge/README-中文-red.svg)](README.zh-CN.md)
 
 An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](https://github.com/alibaba/arthas):
@@ -13,7 +13,7 @@ An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](ht
 - **`v-trace`** — inspect the trace context of the current thread and expose it to `mock` as the `#trace` variable. Auto-detects **OpenTelemetry**, **SkyWalking**, and **SLF4J MDC**.
 - **`springboot`** — expose the Arthas HTTP console through your Spring MVC app's own port, optionally AES-encrypted. Routes can be listed and removed at runtime, and never silently override your own mappings.
 
-The deliverable is a single jar, `arthas-plugin-0.0.2.jar`, which **patches the official `arthas-core.jar`**.
+The deliverable is a single jar, `arthas-plugin-0.0.3.jar`, which **patches the official `arthas-core.jar`**.
 
 > 中文说明：[README.zh-CN.md](README.zh-CN.md) · **Docs site: <https://ly1806620741.github.io/arthas-plugin/>** · **Runnable demo: [`demo/springboot-demo`](demo/springboot-demo)**
 
@@ -43,7 +43,7 @@ The deliverable is a single jar, `arthas-plugin-0.0.2.jar`, which **patches the 
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. Patch it (arthas-core.jar is replaced, the original is kept as arthas-core.jar.bak)
-java -jar /path/to/arthas-plugin-0.0.2.jar
+java -jar /path/to/arthas-plugin-0.0.3.jar
 
 # 3. Attach as usual
 ./as.sh              # or: java -jar arthas-boot.jar
@@ -53,7 +53,7 @@ Check the banner — a non-empty `plugin_version` means the patch is live:
 
 ```text
 version        4.1.7
-plugin_version 0.0.2 (2026-12-24 00:07:00 +08:00)
+plugin_version 0.0.3 (2026-12-24 00:07:00 +08:00)
 ```
 
 `mock` evaluates OGNL, so turn strict mode off once per session:
@@ -347,7 +347,9 @@ print(client.list_mocks())        # rule lines with when / strict
 client.clear_all()                # drop the rules, behaviour is real again
 ```
 
-A test case is three steps: install -> hit the application -> assert. Failures surface as `ArthasCommandError`
+Consecutive commands can collide on the Arthas session lock: the plugin waits up to 2s and the client
+retries `someone else is enhancing classes` on its own, so scripts need no retry logic. A test case is three
+steps: install -> hit the application -> assert. Failures surface as `ArthasCommandError`
 carrying `state`, the raw JSON and the console's own wording, so nothing fails silently. The encrypted route is the
 same client with key/iv:
 
@@ -395,10 +397,10 @@ mvn -pl arthas-plugin test      # unit tests
 mvn -pl arthas-plugin verify    # artifact-level integration tests (real arthas-bin, real attach, real HTTP)
 ```
 
-Current size: **56 unit tests + 14 integration tests + 14 Python contract tests**, all green.
+Current size: **56 unit tests + 14 integration tests + 16 Python contract tests**, all green.
 
 ```bash
-python3 tools/python-mock/test_arthas_http_client.py -v   # 14 contract tests for the HTTP client
+python3 tools/python-mock/test_arthas_http_client.py -v   # 16 contract tests for the HTTP client
 python3 tools/python-mock/demo_client_drives_mock.py      # real attach: install mocks over HTTP, assert
 ```
 
@@ -439,7 +441,7 @@ GitHub Actions runs three layers, and **the integration stage uses the built jar
 2. `integration-test`: downloads that artifact into `arthas-plugin/target/`, re-computes and compares the sha256,
    runs `test-compile` + `failsafe:integration-test`, then parses `failsafe-reports` and fails unless there are
    **≥ 14 test cases, 0 failures, 0 skipped**; reports are uploaded as an artifact;
-3. `python-mock`: reuses that jar artifact, runs the 14 client contract tests plus the client end-to-end
+3. `python-mock`: reuses that jar artifact, runs the 16 client contract tests plus the client end-to-end
    (real route injection, real per-trace-id case switching, real withdrawal);
 4. `release` runs only when every job above succeeds.
 

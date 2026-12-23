@@ -87,7 +87,9 @@ def main(argv=None):
         check("options strict false", client.strict_off().ok)
 
         step("4. 客户端下发 mock 规则，再按 traceId 验证")
-        client.install_mock(TARGET, "load", after="#this.returnObj=null", when='#trace.startsWith("null-")')
+        installed = client.install_mock(TARGET, "load", after="#this.returnObj=null",
+                                        when='#trace.startsWith("null-")')
+        check("规则 1 真的装上了", "Mock installed." in installed.text, installed.text.replace("\n", " "))
         status, body = http(app.url("/order/7"), trace="null-1")
         check("trace=null-1 -> 命中规则，返回空 Order", status == 200 and "REAL-7" not in body,
               "status=%d body=%r" % (status, body.strip()))
@@ -95,9 +97,10 @@ def main(argv=None):
         status, body = http(app.url("/order/7"), trace="other-1")
         check("trace=other-1 -> 不命中，仍是真实值", status == 200 and "REAL-7" in body, body.strip())
 
-        client.install_mock(TARGET, "load",
-                            exception='new java.lang.IllegalStateException("from-http-client")',
-                            when='#trace.startsWith("boom-")')
+        installed = client.install_mock(TARGET, "load",
+                                        exception='new java.lang.IllegalStateException("from-http-client")',
+                                        when='#trace.startsWith("boom-")')
+        check("规则 2 真的装上了", "Mock installed." in installed.text, installed.text.replace("\n", " "))
         status, body = http(app.url("/order/7"), trace="boom-1")
         # Spring hides the exception message behind Tomcat's error page, so read the app log for the proof
         app_log = ""

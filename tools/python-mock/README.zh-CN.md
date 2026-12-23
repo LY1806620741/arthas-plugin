@@ -20,7 +20,7 @@ POST http://127.0.0.1:8080/arthas/api
 | 成功信号 | `state == "SUCCEEDED"`；文本在 `results[*].message`（`mock --list` 的整张表在一条 message 里） |
 | 会话 | 每次 exec 都是新 `sessionId`，客户端可用 `session_id=` 固定；规则存在目标 JVM，跨会话仍生效 |
 | strict | `options strict` 是全局选项，装 OGNL 规则前先发一次（客户端 `strict_off()`） |
-| 失败 | 非 `SUCCEEDED` 抛 `ArthasCommandError`（带 state、控制台原文、原始 JSON），HTTP 非 2xx 抛 `RuntimeError` |
+| 失败 | 非 `SUCCEEDED` 抛 `ArthasCommandError`（带 state、控制台原文、原始 JSON），HTTP 非 2xx 抛 `RuntimeError`；`someone else is enhancing classes` 自动重试 3 次（每条 0.2s），仍忙才抛 |
 | 加密 | 路由带 `--encrypt` 时线上全是 `AES/CBC/PKCS5Padding` 的 Base64 密文，客户端传 key/iv 即可 |
 
 ## 用法
@@ -55,7 +55,7 @@ enc.exec("mock --list")
 | --- | --- |
 | `arthas_http_client.py` | 客户端本体：`exec` / `version` / `strict_off` / `install_mock` / `list_mocks` / `clear` / `clear_all` / `list_proxy_routes` / `remove_proxy_route` |
 | `demo_client_drives_mock.py` | 端到端：attach 并注入明文 + 密文两条控制台路由 → 通过 HTTP 装两条按 traceId 的规则 → 断言命中/不命中/异常 → `--list` → `--clear-all` → 密文通道 → 由客户端自己撤销路由 → `stop` |
-| `test_arthas_http_client.py` | 契约测试 14 个（对着假控制台，不碰 JVM） |
+| `test_arthas_http_client.py` | 契约测试 16 个（对着假控制台，不碰 JVM） |
 | `aes.py` | 纯标准库 AES-128-CBC（PKCS#5 + Base64），对齐插件 `--encrypt` 的线格式，自带 FIPS-197 / NIST 向量自检 |
 | `harness.py` | 演示用的底座：构建、端口、HTTP 请求、`App` 封装、`arthas()` 执行器 |
 
@@ -107,6 +107,6 @@ python3 tools/python-mock/aes.py
 python3 tools/python-mock/test_arthas_http_client.py -v
 ```
 
-14 个用例覆盖：请求信封与 `/api` 路径、`sessionId` 透传、多段 message 拼接、空规则列表、`FAILED` 状态抛错文案、
+16 个用例覆盖：请求信封与 `/api` 路径、`sessionId` 透传、多段 message 拼接、空规则列表、`FAILED` 状态抛错文案、
 HTTP 502、`install_mock` 生成的命令行（`--when` / `--regex` / `-e` / `-j` / `-b` 组合）、表达式混用引号时拒绝拼接、
 `clear` / `clear_all` / `springboot --list` 解析与 `--remove`、加密往返（含错 key 时 400 显式报错）。

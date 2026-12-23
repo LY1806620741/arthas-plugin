@@ -89,6 +89,9 @@ public class MockCommand extends AnnotatedCommand {
     private boolean isRegEx = false;
     private boolean verbose = false;
 
+    /** 另一条命令（watch/trace 或上一次 HTTP exec）刚释放会话锁时的等待上限。 */
+    private static final long LOCK_WAIT_MILLIS = 2000L;
+
     private String hashCode;
     private String classLoaderClass;
     private static final List<Class<?>> mockClass = new ArrayList<>();
@@ -225,6 +228,28 @@ public class MockCommand extends AnnotatedCommand {
         super.complete(completion);
     }
 
+    /**
+     * 会话锁是「一次只允许一条增强命令」的闸门。通过 HTTP 控制台连续下发命令时，上一条命令的响应可能先返回、
+     * 锁稍后才释放，于是这里做短暂等待，而不是直接把用户顶回去。
+     */
+    private static boolean tryLock(Session session, long waitMillis) {
+        long deadline = System.currentTimeMillis() + waitMillis;
+        while (true) {
+            if (session.tryLock()) {
+                return true;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                return false;
+            }
+            try {
+                Thread.sleep(20L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
     @Override
     public void process(CommandProcess process) {
         Session session = process.session();
@@ -233,7 +258,7 @@ public class MockCommand extends AnnotatedCommand {
             return;
         }
 
-        if (!session.tryLock()) {
+        if (!tryLock(session, LOCK_WAIT_MILLIS)) {
             String msg = "someone else is enhancing classes, pls. wait.";
             process.appendResult(EnhancerModelFactory.create(null, false, msg));
             process.end(-1, msg);

@@ -64,7 +64,10 @@ class FakeConsole(object):
                     self.end_headers()
                     self.wfile.write(body)
                     return
-                state, messages = console.replies.get(command, ("SUCCEEDED", ["OK"]))
+                if callable(console.replies):
+                    state, messages = console.replies(command)
+                else:
+                    state, messages = console.replies.get(command, ("SUCCEEDED", ["OK"]))
                 answer = {
                     "state": state,
                     "sessionId": "fake-session",
@@ -131,6 +134,28 @@ class ClientTest(unittest.TestCase):
             self.client.exec("mock bad")
         self.assertEqual("FAILED", raised.exception.state)
         self.assertIn("options strict false", str(raised.exception))
+
+    def test_busy_session_is_retried_then_succeeds(self):
+        # Arthas answers this when the previous exec still holds the session lock
+        def flaky(command):
+            attempts = len([c for c in self.console.commands if c == "mock busy"])
+            if command == "mock busy" and attempts < 2:
+                return ("SUCCEEDED", ["someone else is enhancing classes, pls. wait."])
+            return ("SUCCEEDED", ["Mock installed.", "OK"])
+
+        self.console.replies = flaky
+        result = self.client.exec("mock busy")
+        self.assertIn("Mock installed.", result.text)
+        self.assertEqual(1, self.client.retries)
+        self.assertEqual(2, len([c for c in self.console.commands if c == "mock busy"]))
+
+    def test_busy_session_gives_up_and_raises(self):
+        self.console.replies = {"mock busy": ("SUCCEEDED", ["someone else is enhancing classes, pls. wait."])}
+        with self.assertRaises(client_module.ArthasCommandError) as raised:
+            self.client.exec("mock busy")
+        self.assertIn("someone else is enhancing", str(raised.exception))
+        self.assertEqual(self.client.busy_retries + 1,
+                         len([c for c in self.console.commands if c == "mock busy"]))
 
     def test_http_error_is_reported_with_the_body(self):
         self.console.fail_next = (502, {"error": "Bad Gateway"})

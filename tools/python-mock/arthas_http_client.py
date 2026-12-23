@@ -36,6 +36,7 @@ Usage
 """
 
 import json
+import time
 import urllib.error
 import urllib.request
 
@@ -85,14 +86,21 @@ def _quote(expression):
     raise ValueError("expression mixes both quote styles, cannot pass it safely: %r" % expression)
 
 
+BUSY_MARKERS = ("someone else is enhancing classes",)
+
+
 class ArthasHttpClient(object):
-    def __init__(self, base_url, key=None, iv=None, timeout=30, session_id=None):
+    def __init__(self, base_url, key=None, iv=None, timeout=30, session_id=None, busy_retries=3,
+                 busy_delay=0.2):
         self.base_url = base_url.rstrip("/")
         self.key = key
         self.iv = iv
         self.timeout = timeout
         self.session_id = session_id
+        self.busy_retries = busy_retries
+        self.busy_delay = busy_delay
         self.last_request = None
+        self.retries = 0
 
     # ---------------- transport ----------------
 
@@ -109,6 +117,21 @@ class ArthasHttpClient(object):
         return json.loads(text)
 
     def exec(self, command, timeout=None):
+        """Run one command; a session that is still busy is retried, a failure is raised."""
+        attempt = 0
+        while True:
+            result = self._exec_once(command, timeout)
+            busy = any(marker in result.text for marker in BUSY_MARKERS)
+            if busy and attempt < self.busy_retries:
+                attempt += 1
+                self.retries += 1
+                time.sleep(self.busy_delay)
+                continue
+            if busy or not result.ok:
+                raise ArthasCommandError(command, result.state, result.text, result.raw)
+            return result
+
+    def _exec_once(self, command, timeout=None):
         payload = {"action": "exec", "command": command}
         if self.session_id:
             payload["sessionId"] = self.session_id
@@ -124,10 +147,7 @@ class ArthasHttpClient(object):
         answer = self._decode(body)
         state = answer.get("state", "UNKNOWN")
         text = self._text(answer.get("body") or {})
-        result = CommandResult(command, state, text, answer, answer.get("sessionId"))
-        if not result.ok:
-            raise ArthasCommandError(command, state, text, answer)
-        return result
+        return CommandResult(command, state, text, answer, answer.get("sessionId"))
 
     @staticmethod
     def _text(body):

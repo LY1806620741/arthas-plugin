@@ -21,7 +21,7 @@ POST http://127.0.0.1:8080/arthas/api
 | Success signal | `state == "SUCCEEDED"`; the text lives in `results[*].message` (the whole `mock --list` table arrives as one message) |
 | Sessions | every exec gets a fresh `sessionId`; the client can pin one with `session_id=`; rules live in the target JVM and survive across sessions |
 | strict | `options strict` is a global option — send it once before installing OGNL mocks (client: `strict_off()`) |
-| Failures | a non-`SUCCEEDED` state raises `ArthasCommandError` (state, console text, raw JSON); a non-2xx HTTP status raises `RuntimeError` |
+| Failures | a non-`SUCCEEDED` state raises `ArthasCommandError` (state, console text, raw JSON); a non-2xx HTTP status raises `RuntimeError`; a busy session (`someone else is enhancing classes`) is retried 3x at 0.2s, then raised |
 | Encryption | with `--encrypt` the wire carries Base64 `AES/CBC/PKCS5Padding` only; pass key/iv to the client |
 
 ## Usage
@@ -109,7 +109,7 @@ python3 tools/python-mock/aes.py
 python3 tools/python-mock/test_arthas_http_client.py -v
 ```
 
-14 cases cover: the request envelope and `/api` path, `sessionId` pass-through, joining several messages, an empty rule
+16 cases cover: the request envelope and `/api` path, `sessionId` pass-through, joining several messages, an empty rule
 list, `FAILED` state with the console's wording, HTTP 502, the command strings `install_mock` builds (`--when` /
 `--regex` / `-e` / `-j` / `-b` combinations), refusing expressions that mix quote styles, `clear` / `clear_all` /
 `springboot --list` parsing and `--remove`, and the encryption round trip (including a wrong key answered with 400).
