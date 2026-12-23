@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#requirements)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#requirements)
-[![Tests](https://img.shields.io/badge/tests-56%20unit%20%2B%2014%20integration%20%2B%2011%20py-brightgreen.svg)](#regression-tests)
+[![Tests](https://img.shields.io/badge/tests-56%20unit%20%2B%2014%20integration%20%2B%2019%20py-brightgreen.svg)](#regression-tests)
 [![中文](https://img.shields.io/badge/README-中文-red.svg)](README.zh-CN.md)
 
 An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](https://github.com/alibaba/arthas):
@@ -340,17 +340,18 @@ With `--encrypt`, requests must be `AES/CBC/PKCS5Padding` ciphertext and respons
 (`Content-Type: text/plain;charset=UTF-8`). A plain browser will not work:
 
 ```python
-import base64
-from Crypto.Cipher import AES
+# pure standard library, shipped in this repo -- no pycryptodome needed
+import sys; sys.path.insert(0, "tools/python-mock")
+import aes
 
-key, iv = b"arthas".ljust(16, b"\0"), b"0123456789abcdef"
-
-def enc(text: bytes) -> bytes:
-    return base64.b64encode(AES.new(key, AES.MODE_CBC, iv).encrypt(text + b" " * (-len(text) % 16)))
-
-def dec(data: bytes) -> bytes:
-    return AES.new(key, AES.MODE_CBC, iv).decrypt(base64.b64decode(data)).rstrip(b" ")
+KEY, IV = "arthas", "0123456789abcdef"          # the plugin UTF-8 encodes, zero-pads and truncates to 16 bytes
+body = aes.encrypt_b64('{"id": 1}', KEY, IV)    # send this as the request body
+plain = aes.decrypt_b64(response_text, KEY, IV)  # decrypt the response back to JSON
 ```
+
+Padding is **PKCS#5** (a run of `N` bytes each equal to `N`), not space padding. `tools/python-mock/aes.py`
+self-checks against the FIPS-197 and NIST SP 800-38A vectors, and the end-to-end demo decrypts a real
+plugin response with it -- which verifies both sides at once.
 
 Known limits: Spring MVC only (no WebFlux); buffered (non-streaming) proxying; symmetric crypto meant for
 internal tooling rather than a public gateway; and if the plugin's bookkeeping is lost (Arthas detached without
@@ -382,6 +383,9 @@ java -jar app.jar -Ddownstream.base-url=http://127.0.0.1:19090
 # 2B. mode B: leave the app alone, hand a prefix to the mock (attach only)
 #     /ext/order/7 lands on the mock as /order/7 (prefix stripped)
 java -jar arthas-boot.jar -c 'springboot --proxy-http --route /ext/** --target-port 19090'
+
+# 2C. need ciphertext? add --encrypt (decrypt client-side with tools/python-mock/aes.py)
+java -jar arthas-boot.jar -c 'springboot --proxy-http --route /enc/** --target-port 19090 --encrypt'
 ```
 
 Cases live in `cases.json`: matched in order, first hit wins, and anything unmatched returns `default`
@@ -423,7 +427,7 @@ mvn -pl arthas-plugin test      # unit tests
 mvn -pl arthas-plugin verify    # artifact-level integration tests (real arthas-bin, real attach, real HTTP)
 ```
 
-Current size: **56 unit tests + 14 integration tests + 11 Python contract tests**, all green.
+Current size: **56 unit tests + 14 integration tests + 19 Python contract tests**, all green.
 
 ```bash
 python3 tools/python-mock/test_mock_server.py -v      # JVM-free contract tests for the mock server
@@ -458,16 +462,16 @@ attaches to a live Spring Boot / plain Java process, then asserts on real HTTP r
 | Same route re-injected | ✓ | ✓ no `Ambiguous mapping`, still forwarding |
 | `--encrypt` AES round-trip | ✓ | ✓ client decrypts the response |
 | jar merge / version validation | ✓ | ✓ real `arthas-bin.zip` |
-| Python mock routing rules (prefix / regex / header / default / `traceparent`) | - | - (11 stdlib contract tests) |
-| `springboot` inject -> python mock dispatch -> `--remove` withdraw | - | - (7-step e2e, real attach + real HTTP) |
+| Python mock routing rules (prefix / regex / header / default / `traceparent` / `${body}`) | - | - (19 stdlib contract tests) |
+| `springboot` inject (plain + `--encrypt`) -> python mock dispatch -> `--remove` withdraw | - | - (8-step e2e, real attach + real HTTP + real decryption) |
 
-GitHub Actions runs the same layers, and **the integration stage uses the built jar itself**:
+GitHub Actions runs three layers, and **the integration stage uses the built jar itself**:
 
 1. `build`: `mvn clean package` (unit tests included) → uploads `arthas-plugin-*.jar` + sha256 as an artifact;
 2. `integration-test`: downloads that artifact into `arthas-plugin/target/`, re-computes and compares the sha256,
    runs `test-compile` + `failsafe:integration-test`, then parses `failsafe-reports` and fails unless there are
    **≥ 14 test cases, 0 failures, 0 skipped**; reports are uploaded as an artifact;
-3. `python-mock`: reuses that jar artifact, runs the 11 contract tests plus the 7-step end-to-end
+3. `python-mock`: reuses that jar artifact, runs the 19 contract tests plus the 8-step end-to-end
    (real route injection, real per-trace-id case switching, real withdrawal);
 4. `release` runs only when every job above succeeds.
 

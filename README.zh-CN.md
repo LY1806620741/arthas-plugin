@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#环境要求)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#环境要求)
-[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90%20%2B%2011%20py-brightgreen.svg)](#回归测试)
+[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90%20%2B%2019%20py-brightgreen.svg)](#回归测试)
 [![English](https://img.shields.io/badge/README-English-blue.svg)](README.md)
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
@@ -336,17 +336,17 @@ springboot --remove-all                 # Removed 2 proxy route(s).
 浏览器直接打开不可用，需要自己的客户端加解密：
 
 ```python
-import base64
-from Crypto.Cipher import AES
+# 仓库自带的纯标准库实现，不需要 pycryptodome
+import sys; sys.path.insert(0, "tools/python-mock")
+import aes
 
-key, iv = b"arthas".ljust(16, b"\0"), b"0123456789abcdef"
-
-def enc(text: bytes) -> bytes:
-    return base64.b64encode(AES.new(key, AES.MODE_CBC, iv).encrypt(text + b" " * (-len(text) % 16)))
-
-def dec(data: bytes) -> bytes:
-    return AES.new(key, AES.MODE_CBC, iv).decrypt(base64.b64decode(data)).rstrip(b" ")
+KEY, IV = "arthas", "0123456789abcdef"        # 插件会 UTF-8 编码后补零/截断到 16 字节
+body = aes.encrypt_b64('{"id": 1}', KEY, IV)  # 当作请求体发出去
+plain = aes.decrypt_b64(response_text, KEY, IV)  # 解响应，得到原始 JSON
 ```
+
+填充是 **PKCS#5**（`N` 个值为 `N` 的字节），不是空格填充；`tools/python-mock/aes.py` 自带
+FIPS-197 与 NIST SP 800-38A 向量自检，端到端 demo 里还用它解真实插件的加密响应，等于互相验证了一遍。
 
 已知边界：只支持 Spring MVC（不支持 WebFlux）；转发是整包缓冲（非流式）；对称加密适合内部工具，
 不适合当公网网关；如果插件台账丢失（没 `--remove` 就断开 Arthas），残留映射只能靠重启 JVM 清除。
@@ -375,6 +375,9 @@ java -jar app.jar -Ddownstream.base-url=http://127.0.0.1:19090
 # 2B. 方案 B：应用不动，把某个前缀整体转给 mock（只需要 attach）
 #     /ext/order/7 -> mock 侧收到 /order/7（前缀被剥掉）
 java -jar arthas-boot.jar -c 'springboot --proxy-http --route /ext/** --target-port 19090'
+
+# 2C. 需要密文就走 --encrypt（客户端用 tools/python-mock/aes.py 解密）
+java -jar arthas-boot.jar -c 'springboot --proxy-http --route /enc/** --target-port 19090 --encrypt'
 ```
 
 case 写在 `cases.json` 里，按顺序匹配、第一条命中即返回，没命中走 `default`（默认 404，避免"意外调用被静默假装成功"）：
@@ -412,7 +415,7 @@ mvn -pl arthas-plugin test      # 单测
 mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、真实 attach、真实 HTTP）
 ```
 
-当前规模：**56 个单测 + 14 个集成测试 + 11 个 Python 契约测试**，全部通过。
+当前规模：**56 个单测 + 14 个集成测试 + 19 个 Python 契约测试**，全部通过。
 
 ```bash
 python3 tools/python-mock/test_mock_server.py -v      # 不依赖 JVM 的 mock 契约测试
@@ -447,16 +450,16 @@ python3 tools/python-mock/demo_springboot_proxy.py    # springboot 注入 -> pyt
 | 同一路由重复注入 | ✓ | ✓ 不报 `Ambiguous mapping`，转发仍可用 |
 | `--encrypt` AES 转发 | ✓ | ✓ 客户端解密响应 |
 | jar 合并 / 版本校验 | ✓ | ✓ 真实 `arthas-bin.zip` |
-| Python mock 分流规则（前缀/正则/header/兜底/`traceparent`） | - | -（11 个纯 Python 契约测试） |
-| `springboot` 注入 -> python mock 派发 -> `--remove` 撤离 | - | -（7 步端到端，真实 attach + 真实 HTTP） |
+| Python mock 分流规则（前缀/正则/header/兜底/`traceparent`/`${body}`） | - | -（19 个纯 Python 契约测试） |
+| `springboot` 注入（明文 + `--encrypt`）-> python mock 派发 -> `--remove` 撤离 | - | -（8 步端到端，真实 attach + 真实 HTTP + 真实解密） |
 
-GitHub Actions 也分两层跑，且**集成测试用的是构建出来的 jar 制品本身**：
+GitHub Actions 分三层跑，且**集成测试与 python mock 回归用的都是构建出来的 jar 制品本身**：
 
 1. `build` job：`mvn clean package`（含单测）→ 产出 `arthas-plugin-*.jar` + sha256，上传为 artifact；
 2. `integration-test` job：下载上一步的 jar → 放进 `arthas-plugin/target/` → 重算并比对 sha256 →
    `test-compile` + `failsafe:integration-test`（真实增强 `arthas-core.jar`、真实 attach、真实 HTTP 断言）→
    解析 `failsafe-reports` 并**强制校验至少 14 个用例、0 失败 0 跳过**，报告作为 artifact 上传；
-3. `python-mock` job：拿上一步的 jar 制品，跑 11 个契约测试 + 7 步端到端（真实注入路由、真实按 traceId 切 case、真实撤离）；
+3. `python-mock` job：拿上一步的 jar 制品，跑 19 个契约测试 + 8 步端到端（真实注入路由、真实按 traceId 切 case、真实撤离）；
 4. `release` job 依赖以上 job 全部成功才会发布。
 
 ## 排错表

@@ -36,8 +36,15 @@ MODULE = os.path.join(REPO, "arthas-plugin")
 DEMO = os.path.join(REPO, "demo", "springboot-demo")
 CACHE = os.path.join(REPO, ".cache", "python-mock-demo")
 CASES = os.path.join(HERE, "cases.json")
+
+sys.path.insert(0, HERE)
+import aes  # noqa: E402  (sibling stdlib-only module, no third-party crypto)
 ROUTE = "/ext/**"
 PREFIX = "/ext"
+ENC_ROUTE = "/enc/**"
+ENC_PREFIX = "/enc"
+ENC_KEY = "demo-key"          # the plugin zero-pads/truncates to 16 bytes
+ENC_IV = "0123456789abcdef"
 
 failures = []
 
@@ -182,17 +189,22 @@ def ensure_arthas_home(plugin_jar):
     return home
 
 
-def http(url, trace=None, headers=None, method="GET", timeout=15):
-    request = urllib.request.Request(url, method=method)
+def http_full(url, trace=None, headers=None, method="GET", data=None, timeout=15):
+    request = urllib.request.Request(url, data=data, method=method)
     if trace:
         request.add_header("X-Trace-Id", trace)
     for name, value in (headers or {}).items():
         request.add_header(name, value)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.status, response.read().decode("utf-8", "replace")
+            return response.status, dict(response.headers), response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as error:
-        return error.code, error.read().decode("utf-8", "replace")
+        return error.code, dict(error.headers), error.read().decode("utf-8", "replace")
+
+
+def http(url, trace=None, headers=None, method="GET", data=None, timeout=15):
+    status, _headers, body = http_full(url, trace=trace, headers=headers, method=method, data=data, timeout=timeout)
+    return status, body
 
 
 def wait_http(url, expected_status, timeout=60):
@@ -331,16 +343,63 @@ def main(argv=None):
         check("header X-Case: fail -> 500 FORCED_FAILURE",
               status == 500 and "FORCED_FAILURE" in body, "%d %s" % (status, body.strip()))
 
-        step("5. 路由台账")
+        step("5. 同一套 mock，再挂一条 --encrypt 路由（可选加密）")
+        code, output = arthas(arthas_home, telnet_port, pid,
+                              "springboot --proxy-http --route %s --target-host 127.0.0.1 --target-port %d"
+                              " --encrypt --encrypt-key %s --encrypt-iv %s"
+                              % (ENC_ROUTE, mock.port, ENC_KEY, ENC_IV),
+                              os.path.join(CACHE, "attach-inject-enc.log"))
+        check("注入加密路由 %s" % ENC_ROUTE,
+              "Route injected successfully: %s -> 127.0.0.1:%d" % (ENC_ROUTE, mock.port) in output,
+              brief(output, "Route injected successfully"))
+
+        status, headers, raw = http_full(app.url(ENC_PREFIX + "/order/7"), trace="demo-1")
+        try:
+            plain = aes.decrypt_b64(raw, ENC_KEY, ENC_IV).decode("utf-8")
+        except Exception as error:  # noqa: BLE001 - surfaced as a failed check
+            plain = "解密失败: %r" % (error,)
+        looks_base64 = raw.strip() and len(raw.strip()) % 4 == 0 and len(raw.strip()) >= 24
+        check("响应体是密文（明文不可见，Base64 形态）",
+              "MOCK-demo-1" not in raw and bool(looks_base64),
+              raw.strip()[:48] + ("..." if len(raw.strip()) > 48 else ""))
+        encryption = str(headers.get("X-Arthas-Proxy-Encrypted", ""))
+        check("X-Arthas-Proxy-Encrypted 标出 AES/CBC/PKCS5Padding",
+              encryption.startswith("AES"), encryption or "<missing>")
+        check("Content-Type 变成 text/plain",
+              "text/plain" in str(headers.get("Content-Type", "")), str(headers.get("Content-Type")))
+        check("客户端解密后拿到 mock JSON",
+              status == 200 and "MOCK-demo-1" in plain, plain.strip())
+
+        payload = '{"pay": "enc-demo"}'
+        status, headers, raw = http_full(app.url(ENC_PREFIX + "/echo"), trace="demo-1",
+                                        method="POST", headers={"Content-Type": "text/plain"},
+                                        data=aes.encrypt_b64(payload, ENC_KEY, ENC_IV).encode("ascii"))
+        try:
+            plain = aes.decrypt_b64(raw, ENC_KEY, ENC_IV).decode("utf-8")
+        except Exception as error:  # noqa: BLE001
+            plain = "解密失败: %r" % (error,)
+        check("请求体加密 -> mock 收到明文并回显",
+              status == 200 and "enc-demo" in plain, plain.strip())
+
+        step("6. 路由台账（两条路由，一明文一密文）")
         code, output = arthas(arthas_home, telnet_port, pid, "springboot --list",
                               os.path.join(CACHE, "attach-list.log"))
         listed = "%s -> 127.0.0.1:%d" % (ROUTE, mock.port)
         check("springboot --list 显示 %s" % ROUTE, listed in output, brief(output, listed))
+        listed_enc = "%s -> 127.0.0.1:%d (AES)" % (ENC_ROUTE, mock.port)
+        check("springboot --list 标注 (AES)", listed_enc in output, brief(output, listed_enc))
+        check("Total: 2", "Total: 2" in output, brief(output, "Total:"))
 
-        step("6. 撤离：--remove 后 /ext/** 立即消失")
+        step("7. 撤离：--remove 后路由立即消失")
+        code, output = arthas(arthas_home, telnet_port, pid, "springboot --remove --route " + ENC_ROUTE,
+                              os.path.join(CACHE, "attach-remove-enc.log"))
+        check("移除加密路由", "Removed 1 proxy route(s) for %s" % ENC_ROUTE in output, brief(output, "Removed"))
+        status, _ = http(app.url(ENC_PREFIX + "/order/7"), trace="demo-1")
+        check("撤离后 %s/order/7 -> 404" % ENC_PREFIX, status == 404, "status=%d" % status)
+
         code, output = arthas(arthas_home, telnet_port, pid, "springboot --remove --route " + ROUTE,
                               os.path.join(CACHE, "attach-remove.log"))
-        check("remove 成功", "Removed 1 proxy route(s) for %s" % ROUTE in output,
+        check("移除明文路由", "Removed 1 proxy route(s) for %s" % ROUTE in output,
               brief(output, "Removed"))
 
         status, _ = http(app.url(PREFIX + "/order/7"), trace="demo-1")
@@ -349,7 +408,7 @@ def main(argv=None):
         status, body = http(app.url("/hello"))
         check("应用自身接口未受影响", "hello from arthas-plugin demo" in body, body.strip())
 
-        step("7. 卸载 Arthas")
+        step("8. 卸载 Arthas")
         code, output = arthas(arthas_home, telnet_port, pid, "stop", os.path.join(CACHE, "attach-stop.log"), timeout=90)
         check("stop 成功", code == 0, brief(output, "arthas@") or "exit=%d" % code)
     finally:

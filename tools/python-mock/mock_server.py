@@ -73,6 +73,21 @@ def pick_trace_id(headers, header_name="X-Trace-Id"):
     return ""
 
 
+def expand_json(value, context):
+    """Expand placeholders inside a JSON structure without re-parsing it.
+
+    Expanding a serialised string would break as soon as a body contains a quote,
+    so walk the structure and let json.dumps handle the escaping.
+    """
+    if isinstance(value, str):
+        return expand(value, context)
+    if isinstance(value, list):
+        return [expand_json(item, context) for item in value]
+    if isinstance(value, dict):
+        return {key: expand_json(item, context) for key, item in value.items()}
+    return value
+
+
 def expand(value, context):
     if not isinstance(value, str):
         return value
@@ -138,7 +153,7 @@ class MockCase(object):
 
     def render(self, context):
         if self.json_body is not None:
-            payload = json.loads(expand(json.dumps(self.json_body), context))
+            payload = expand_json(self.json_body, context)
             return json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json;charset=UTF-8"
         raw = self.body if self.body is not None else self.text
         if isinstance(raw, str):
@@ -195,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # keep stderr readable, one line per request
         sys.stderr.write("[py-mock] %s\n" % (fmt % args))
 
-    def _handle(self, method):
+    def _handle(self, method, body=b""):
         parsed = urlparse(self.path)
         trace_id = pick_trace_id(self.headers, self.server.trace_header)
         case = self.server.casebook.match(method, parsed.path, trace_id, self.headers)
@@ -204,6 +219,7 @@ class Handler(BaseHTTPRequestHandler):
             "path": parsed.path,
             "method": method,
             "query": parsed.query,
+            "body": body.decode("utf-8", "replace"),
         }
         body, content_type = case.render(context)
         if case.delay_ms:
@@ -226,9 +242,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
-        if length:
-            self.rfile.read(length)
-        self._handle("POST")
+        body = self.rfile.read(length) if length > 0 else b""
+        self._handle("POST", body)
 
     def do_PUT(self):
         self.do_POST()

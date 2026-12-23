@@ -55,6 +55,21 @@
       }
     },
     {
+      "name": "echo-request-body",
+      "when": {
+        "path_regex": "^/echo$",
+        "methods": ["POST"]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "echo": "${body}",
+          "traceId": "${traceId}",
+          "source": "python-mock"
+        }
+      }
+    },
+    {
       "name": "case-header-forced-failure",
       "when": {
         "headers": {

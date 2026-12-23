@@ -219,6 +219,8 @@ curl -s '127.0.0.1:8080/ext/order/7' -H 'X-Trace-Id: demo-1'
 curl -s -o /dev/null -w '%{http_code}\n' '127.0.0.1:8080/ext/order/7' -H 'X-Trace-Id: regression-abc'
 <span class="c">503</span></pre>
   <p>
+    Add <code>--encrypt</code> to that route when you need ciphertext; the client decrypts with
+    <code>tools/python-mock/aes.py</code> (stdlib AES-128-CBC + Base64, same wire format as the plugin).<br>
     An unmatched call returns a 404 default, so an unexpected request cannot silently look like success.
     Full guide: <a href="https://github.com/LY1806620741/arthas-plugin/blob/master/tools/python-mock/README.md">tools/python-mock</a>;
     seven-step end-to-end: <code>python3 tools/python-mock/demo_springboot_proxy.py</code>.

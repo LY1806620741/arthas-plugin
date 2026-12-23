@@ -13,7 +13,8 @@
 | `mock_server.py` | 独立可运行的 mock HTTP 服务，按路径 / 方法 / traceId / header 分流，改 `cases.json` 即时生效 |
 | `cases.json` | 用例定义：命中哪条返回什么，未命中给什么 |
 | `demo_springboot_proxy.py` | 端到端演示：起演示应用 → 起 mock → `springboot --proxy-http` 注入 `/ext/**` → 按 trace 验证 → `--remove` 撤离 → `stop` |
-| `test_mock_server.py` | 契约测试（11 个用例，纯 Python，不碰 JVM）——JVM 完全不可用时，这是你还能留住的那部分回归 |
+| `aes.py` | 纯标准库 AES-128-CBC（PKCS#5 + Base64），对齐插件 `--encrypt` 的线格式，自带 FIPS-197 / NIST 向量自检 |
+| `test_mock_server.py` | 契约测试（19 个用例，纯 Python，不碰 JVM）——JVM 完全不可用时，这是你还能留住的那部分回归 |
 
 ## 用法一：独立跑 mock 服务
 
@@ -83,6 +84,7 @@ java -jar arthas-boot.jar --telnet-port 3658 -c \
 `response` 支持 `status` / `json` / `text` / `headers` / `delay_ms`；文本和 json 里可用 `${traceId}` `${path}` `${method}` `${query}` 占位符回显。
 
 traceId 默认取 `X-Trace-Id`，也认 W3C 的 `traceparent` 和 B3 的 `X-B3-TraceId`；换 header 名用 `--trace-header`。
+请求体也能用：`${body}` 会展开成收到的明文 body（POST/PUT 都有，JSON 里会被正确转义）。
 
 ## 端到端演示（真跑）
 
@@ -90,33 +92,70 @@ traceId 默认取 `X-Trace-Id`，也认 W3C 的 `traceparent` 和 B3 的 `X-B3-T
 python3 tools/python-mock/demo_springboot_proxy.py
 ```
 
-它会依次打印 7 步，全部真实请求：
+它会依次打印 8 步，全部真实请求：
 
 ```text
-=== 1. 启动演示应用（端口 42689）
+=== 1. 启动演示应用（端口 48973）
   [PASS] /hello 可用  -> hello from arthas-plugin demo
 === 2. 未注入时 /ext/** 不存在（应用自己的 404）
   [PASS] 注入前 /ext/order/7 -> 404  -> status=404
 === 3. 注入转发路由 /ext/** -> python mock
-  [PASS] 注入命令成功  -> Route injected successfully: /ext/** -> 127.0.0.1:38073
+  [PASS] 注入命令成功  -> Route injected successfully: /ext/** -> 127.0.0.1:42537
 === 4. 同一个接口，按 trace id 切换 case
   [PASS] trace=demo-1 -> 200 MOCK-demo-1  -> {"id": 7, "no": "MOCK-demo-1", "amount": 0.01, "source": "python-mock"}
   [PASS] trace=regression-abc -> 503 DOWNSTREAM_UNAVAILABLE
   [PASS] trace=slow-1 -> SLOW-slow-1
   [PASS] 无 trace -> 404 兜底（不会假成功）
   [PASS] header X-Case: fail -> 500 FORCED_FAILURE
-=== 5. 路由台账
-  [PASS] springboot --list 显示 /ext/**
-=== 6. 撤离：--remove 后 /ext/** 立即消失
-  [PASS] remove 成功  -> Removed 1 proxy route(s) for /ext/**.
+=== 5. 同一套 mock，再挂一条 --encrypt 路由（可选加密）
+  [PASS] 注入加密路由 /enc/**  -> Route injected successfully: /enc/** -> 127.0.0.1:42537
+  [PASS] 响应体是密文（明文不可见，Base64 形态）  -> ZjFNms0xDpfG5SGM9suF1kBFoSfWztSx+lJM6q/nLsDbXX1J...
+  [PASS] X-Arthas-Proxy-Encrypted 标出 AES/CBC/PKCS5Padding  -> AES/CBC/PKCS5Padding
+  [PASS] Content-Type 变成 text/plain  -> text/plain;charset=UTF-8
+  [PASS] 客户端解密后拿到 mock JSON  -> {"id": 7, "no": "MOCK-demo-1", "amount": 0.01, "source": "python-mock"}
+  [PASS] 请求体加密 -> mock 收到明文并回显  -> {"echo": "{\"pay\": \"enc-demo\"}", "traceId": "demo-1", "source": "python-mock"}
+=== 6. 路由台账（两条路由，一明文一密文）
+  [PASS] springboot --list 显示 /ext/**  -> /ext/** -> 127.0.0.1:42537 (plain)
+  [PASS] springboot --list 标注 (AES)  -> /enc/** -> 127.0.0.1:42537 (AES)
+  [PASS] Total: 2
+=== 7. 撤离：--remove 后路由立即消失
+  [PASS] 移除加密路由  -> Removed 1 proxy route(s) for /enc/**.
+  [PASS] 撤离后 /enc/order/7 -> 404
+  [PASS] 移除明文路由  -> Removed 1 proxy route(s) for /ext/**.
   [PASS] 撤离后 /ext/order/7 -> 404
   [PASS] 应用自身接口未受影响
-=== 7. 卸载 Arthas
+=== 8. 卸载 Arthas
   [PASS] stop 成功
 ALL CHECKS PASSED
 ```
 
 首次运行会自己打包插件与演示应用、把 Arthas 解压到 `.cache/python-mock-demo/`（已 gitignore），之后复用。
+
+## 可选加密（`--encrypt`）
+
+插件的加密模式是 `AES/CBC/PKCS5Padding` + Base64：key/iv 按 UTF-8 编码后补零/截断到 16 字节，默认 key `arthas`、
+默认 iv `0123456789abcdef`；响应头带 `X-Arthas-Proxy-Encrypted: AES/CBC/PKCS5Padding`，`Content-Type` 变成
+`text/plain;charset=UTF-8`。**请求体也必须是密文**，代理会先解开再转发。
+
+`aes.py` 是配套的纯标准库实现（测试环境通常没有 pycryptodome）：
+
+```python
+import sys; sys.path.insert(0, "tools/python-mock")
+import aes
+
+KEY, IV = "demo-key", "0123456789abcdef"
+cipher_text = aes.encrypt_b64('{"pay": "enc-demo"}', KEY, IV)   # 作为请求体
+plain = aes.decrypt_b64(response_text, KEY, IV)                # 解响应
+```
+
+自己先验证一遍算法实现（不需要 JVM）：
+
+```bash
+python3 tools/python-mock/aes.py
+# aes self-check ok (FIPS-197 + NIST SP 800-38A + base64 round trip)
+```
+
+端到端 demo 会额外注入一条 `/enc/**` 加密路由，用上面这套代码解真实插件的响应——两侧互通是被真实跑过的，不是推断。
 
 ## 和 `mock` 命令怎么选
 
@@ -137,4 +176,4 @@ ALL CHECKS PASSED
 python3 tools/python-mock/test_mock_server.py -v
 ```
 
-11 个用例覆盖：前缀分流、正则分流、未命中兜底、header 强制失败、`traceparent` 解析、方法白名单、`HEAD` 无 body、非法 `status`/正则的加载期校验、用例顺序稳定性。
+19 个用例覆盖：前缀分流、正则分流、未命中兜底、header 强制失败、`traceparent` 解析、方法白名单、`HEAD` 无 body、`${body}` 回显（含引号转义）、非法 `status`/正则的加载期校验、用例顺序稳定性，以及 AES 的 FIPS-197 / NIST SP 800-38A 向量、16 字节 key 归一化、PKCS#5 填充与错误 key 的显式报错。
