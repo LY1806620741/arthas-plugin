@@ -128,6 +128,31 @@ def ensure_demo_jar(explicit=None):
     return jar
 
 
+JACOCO_VERSION = "0.8.14"
+JACOCO_AGENT_MAVEN = ("https://repo1.maven.org/maven2/org/jacoco/org.jacoco.agent/%s/"
+                      "org.jacoco.agent-%s-runtime.jar")
+
+
+def ensure_jacoco_agent():
+    """JaCoCo agent jar，用来给演示应用插桩（会往每个类里加 $jacocoData 字段）。"""
+    target = os.path.join(CACHE, "jacocoagent.jar")
+    if os.path.isfile(target) and os.path.getsize(target) > 100000:
+        return target
+    os.makedirs(CACHE, exist_ok=True)
+    local = os.path.join(os.path.expanduser("~"), ".m2", "repository", "org", "jacoco", "org.jacoco.agent",
+                         JACOCO_VERSION, "org.jacoco.agent-%s-runtime.jar" % JACOCO_VERSION)
+    if os.path.isfile(local):
+        shutil.copyfile(local, target)
+        return target
+    url = JACOCO_AGENT_MAVEN % (JACOCO_VERSION, JACOCO_VERSION)
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response, open(target, "wb") as handle:
+            shutil.copyfileobj(response, handle)
+    except Exception as error:  # noqa: BLE001 - offline runs must fail loudly, not silently
+        raise SystemExit("无法获取 jacoco agent（%s）：%r" % (url, error))
+    return target
+
+
 def arthas_version():
     with open(os.path.join(REPO, "pom.xml"), "r", encoding="utf-8") as handle:
         for line in handle:
@@ -215,10 +240,12 @@ def wait_http(url, expected_status, timeout=60):
 
 
 class App(object):
-    def __init__(self, jar, port, log_path):
+    def __init__(self, jar, port, log_path, jvm_args=None):
         self.port, self.log_path = port, log_path
-        self.process = subprocess.Popen(["java", "-jar", jar, "--server.port=%d" % port],
-                                        cwd=REPO, stdout=open(log_path, "w", encoding="utf-8"),
+        command = ["java"]
+        command.extend(jvm_args or [])
+        command.extend(["-jar", jar, "--server.port=%d" % port])
+        self.process = subprocess.Popen(command, cwd=REPO, stdout=open(log_path, "w", encoding="utf-8"),
                                         stderr=subprocess.STDOUT)
 
     def url(self, path):

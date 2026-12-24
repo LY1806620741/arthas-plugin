@@ -74,7 +74,7 @@
     </p>
     <div class="badges">
       <a href="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml"><img alt="build" src="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml/badge.svg"></a>
-      <img alt="tests" src="https://img.shields.io/badge/tests-56%20unit%20%2B%2014%20integration-brightgreen.svg">
+      <img alt="tests" src="https://img.shields.io/badge/tests-75%20unit%20%2B%2019%20integration-brightgreen.svg">
       <img alt="java" src="https://img.shields.io/badge/Java-8%2B-blue.svg">
       <img alt="arthas" src="https://img.shields.io/badge/Arthas-4.1.7-orange.svg">
     </div>
@@ -88,6 +88,7 @@
     <div class="card"><h4>mock --when</h4><p>Route by trace id or any OGNL condition. Many rules per method; first match wins, no match runs the real body.</p></div>
     <div class="card"><h4>#traceId</h4><p>Finds the current trace id from MDC / OpenTelemetry / SkyWalking. Off by default and free unless asked: one rule opts in with <code>--trace-id</code>; <code>mock --trace-id</code> only probes.</p></div>
     <div class="card"><h4>mock --serve</h4><p>Injects <code>/arthas/**</code> into your Spring MVC or WebFlux app. List it, withdraw it, and it is restored when Arthas stops — never clobbers your own mapping.</p></div>
+    <div class="card"><h4>JaCoCo friendly</h4><p><code>options ignore-jacoco-field</code> (default true) keeps <code>$jacocoData</code> out of <code>watch</code>/<code>tt</code> object views, and mocking an instrumented class still works.</p></div>
   </section>
 
   <h2 id="quickstart">Quick start</h2>
@@ -95,7 +96,7 @@
 unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
 
 <span class="o"># 2. patch arthas-core.jar (original kept as arthas-core.jar.bak)</span>
-java -jar /path/to/arthas-plugin-0.1.5.jar
+java -jar /path/to/arthas-plugin-0.1.6.jar
 
 <span class="o"># 3. attach as usual, then disable strict mode for OGNL</span>
 ./as.sh

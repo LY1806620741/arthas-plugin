@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#环境要求)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#环境要求)
-[![测试](https://img.shields.io/badge/tests-69%20%E5%8D%95%E6%B5%8B%20%2B%2019%20%E9%9B%86%E6%88%90%20%2B%2020%20py-brightgreen.svg)](#回归测试)
+[![测试](https://img.shields.io/badge/tests-75%20%E5%8D%95%E6%B5%8B%20%2B%2019%20%E9%9B%86%E6%88%90%20%2B%2020%20py-brightgreen.svg)](#回归测试)
 [![English](https://img.shields.io/badge/README-English-blue.svg)](README.md)
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
@@ -12,7 +12,7 @@
 - **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。表达式里可用 `#traceId`（**默认关闭**，某条规则加 `--trace-id` 才解析，不影响其它规则性能），来源自动适配 **SLF4J MDC**、**OpenTelemetry**、**SkyWalking**。
 - **`mock --serve`**：把 Arthas 的 HTTP 控制台通过 **Spring MVC 或 WebFlux** 应用自己的端口暴露出来，可选 AES 加密；路由可运行时列出 / 撤销，Arthas 退出时自动复原，且不会静默覆盖应用自己的映射。
 
-交付物只有一个 jar：`arthas-plugin-0.1.5.jar`，作用是**增强官方 `arthas-core.jar`**。
+交付物只有一个 jar：`arthas-plugin-0.1.6.jar`，作用是**增强官方 `arthas-core.jar`**。
 
 > English version: [README.md](README.md) · **文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html>** · **可运行的演示工程：[`demo/springboot-demo`](demo/springboot-demo)（MVC）、[`demo/webflux-demo`](demo/webflux-demo)（响应式）**
 
@@ -23,6 +23,7 @@
 - [mock：给方法造假数据](#mock给方法造假数据)
 - [按 case 分流：`--when` + `#traceId`](#按-case-分流when--traceid默认关闭按条开启)
 - [把控制台暴露到应用端口：`mock --serve`](#把控制台暴露到应用端口mock---servespring-mvc--webflux)
+- [和 JaCoCo 一起跑](#和-jacoco-一起跑覆盖率插桩不影响-mock)
 - [回归测试](#回归测试)
 - [排错表](#排错表)
 - [常见问题](#常见问题)
@@ -42,7 +43,7 @@
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. 执行增强包（替换 arthas-core.jar，原文件备份为 arthas-core.jar.bak）
-java -jar /path/to/arthas-plugin-0.1.5.jar
+java -jar /path/to/arthas-plugin-0.1.6.jar
 
 # 3. 照常启动 Arthas，attach 到你的应用
 ./as.sh          # 或 java -jar arthas-boot.jar
@@ -52,7 +53,7 @@ java -jar /path/to/arthas-plugin-0.1.5.jar
 
 ```text
 version        4.1.7
-plugin_version 0.1.5 (2026-12-24 14:05:11 +08:00)
+plugin_version 0.1.6 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` 走 OGNL 求值，先关掉 strict（每个会话关一次即可）：
@@ -527,7 +528,7 @@ client.clear_all()                # 清掉规则，行为回到真实逻辑
 断言、`mock --serve-off`、断言 404 —— 一条命令即可：
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.5.jar
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.6.jar
 ```
 
 加密路由就是同一个客户端带上 key/iv：
@@ -537,6 +538,84 @@ enc = ArthasHttpClient("http://127.0.0.1:8080/diag", key="demo-key", iv="0123456
 enc.exec("mock --list")
 ```
 
+## 和 JaCoCo 一起跑：覆盖率插桩不影响 mock
+
+JaCoCo 用 `-javaagent` 给每个类插桩，副作用是往类里加一个 `private static transient boolean[] $jacocoData` 字段。
+它会在两个地方露头，两个都处理好了。
+
+**1. `watch` / `tt` 的对象视图：`options ignore-jacoco-field`（默认 `true`）**
+
+`$jacocoData` 是纯噪音，默认不打印（真实输出，演示应用挂在 JaCoCo agent 上跑）：
+
+```text
+[arthas@1234]$ watch demo.DemoApplication$OrderService load -x 3 -n 1
+@ArrayList[
+    @Object[][
+        @Long[7],
+    ],
+    @OrderService[
+    ],
+    @Order[
+        id=@Long[7],
+        no=@String[REAL-7],
+        amount=@Double[99.0],
+    ],
+]
+```
+
+要看它（比如确认覆盖率数据真的被采集）就临时关掉，看完再打开：
+
+```text
+[arthas@1234]$ options ignore-jacoco-field false
+[arthas@1234]$ watch demo.DemoApplication$OrderService load -x 3 -n 1
+    @OrderService[
+        $jacocoData=@boolean[][
+            @Boolean[true],
+            @Boolean[true],
+        ],
+    ],
+    @Order[
+        id=@Long[7],
+        no=@String[REAL-7],
+        amount=@Double[99.0],
+        $jacocoData=@boolean[][
+            @Boolean[true],
+            @Boolean[true],
+            @Boolean[true],
+            @Boolean[true],
+        ],
+    ],
+[arthas@1234]$ options ignore-jacoco-field true
+```
+
+这个开关只影响对象视图的渲染，不影响覆盖率采集本身。
+
+**2. mock 和插桩共存：重定义时不会把 agent 的字段弄丢**
+
+早期版本织入时读的是 classpath 上的"干净"字节，重定义时字段集合和当前生效的定义对不上，JVMTI 直接拒绝：
+
+```text
+class redefinition failed: attempted to change the schema (add/remove fields)
+```
+
+现在织入前先用一次只读的 retransform 抓当前生效的字节，把 agent 加进去的字段原样抄进改写结果，
+所以 JaCoCo 插桩过的类照样能 mock（真实输出）：
+
+```text
+[arthas@1234]$ mock demo.DemoApplication\$OrderService load -a '#this.returnObj=new demo.DemoApplication$Order(#this.params[0], "JACOCO-7", 1.0)'
+Mock installed. Rule #1 added (method now has 1 rule).
+$ curl -s localhost:8080/order/7
+{"id":7,"no":"JACOCO-7","amount":1.0}
+```
+
+一条命令把上面这些断言全跑一遍（真的挂 JaCoCo agent、真的 attach、真的看覆盖率文件）：
+
+```bash
+python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.6.jar
+```
+
+执行完会看到 `ALL CHECKS PASSED`，以及生成的 `.cache/python-mock-demo/jacoco.exec`。
+
 ## 回归测试
 
 ```bash
@@ -544,11 +623,12 @@ mvn -pl arthas-plugin test      # 单测
 mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、真实 attach、真实 HTTP）
 ```
 
-当前规模：**58 个单测 + 16 个集成测试 + 20 个 Python 契约测试**，全部通过。
+当前规模：**75 个单测 + 19 个集成测试 + 20 个 Python 契约测试 + 2 条纯 Python 端到端脚本**，全部通过。
 
 ```bash
 python3 tools/python-mock/test_arthas_http_client.py -v   # HTTP 客户端契约测试（20 个）
 python3 tools/python-mock/demo_client_drives_mock.py      # 真实 attach：HTTP 下发 mock + 断言
+python3 tools/python-mock/jacoco_field_demo.py            # 真实 attach + JaCoCo agent：字段过滤与 mock 共存
 ```
 
 集成测试不是打桩：每个用例都会真的下载官方 `arthas-bin.zip`、真实合并 `arthas-core.jar`、真实 attach 到
@@ -598,6 +678,7 @@ GitHub Actions 分三层跑，且**集成测试与 Python 客户端回归用的�
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
+| `class redefinition failed: attempted to change the schema (add/remove fields)` | 织入时用的是 classpath 上的干净字节，重定义后字段集合和当前定义对不上（JaCoCo 等 agent 注入的 `$jacocoData` 被抹掉） | 0.1.6 起织入前会抓当前生效的字节并把额外字段抄回去；`options ignore-jacoco-field` 控制对象视图是否显示这些字段 |
 | `NoClassDefFoundError: io/github/ly1806620741/arthas/bridge/MockBridge` | 桥接类没进 bootstrap（应用自己的加载器看不到它） | 0.1.4 起会自动把只有两个类的 bridge jar 追加到 bootstrap；确认 Arthas 有 attach 权限，`unzip -l arthas-core.jar | grep bridge/` 能看到 `MockBridge.class` |
 | `VerifyError: Bad return type` / `IllegalAccessError ... loader 'app'` | 0.1.3 及更早会往系统 ClassLoader 追加 `arthas-core.jar` 的副本（含未重定位 Jackson），fat jar 下 Jackson 被加载两份 | 0.1.4 起已改为 Spy 式桥接：业务侧只看到 `bridge` 包里两个零依赖类，不再追加任何 Arthas 类，此问题不再出现 |
 | `mock requires \`options strict false\` ...` | Arthas 默认开启 strict | 先执行 `options strict false` |

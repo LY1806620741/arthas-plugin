@@ -190,6 +190,24 @@ class ArthasHttpClient(object):
             command += " --when " + _quote(when)
         return self.exec(command)
 
+    def option(self, name):
+        """一个全局开关的当前值（`options` 结果是结构化的，不在 message 里）。"""
+        result = self.exec("options")
+        for item in (result.raw.get("body") or {}).get("results") or []:
+            for option in item.get("options") or []:
+                if option.get("name") == name:
+                    return option.get("value")
+        return None
+
+    def watch_value(self, command, timeout=90):
+        """`watch` 把对象视图放在 results[type=watch].value 里，这里拼成一段文本。"""
+        result = self.exec(command, timeout=timeout)
+        parts = []
+        for item in (result.raw.get("body") or {}).get("results") or []:
+            if isinstance(item, dict) and item.get("type") == "watch" and item.get("value"):
+                parts.append(str(item["value"]))
+        return "\n".join(parts), result
+
     def list_mocks(self):
         """Rule lines of ``mock --list``; an empty list means no rule is active.
 

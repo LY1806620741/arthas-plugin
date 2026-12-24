@@ -61,10 +61,67 @@ Endpoints: `/wf/hello`, `/wf/greet?name=x` (calls the mockable `GreetingService#
 # Removed 1 console route(s).
 ```
 
+## JaCoCo：覆盖率插桩下看对象、改返回值
+
+JaCoCo 会给每个类加 `$jacocoData` 字段。想亲手验一遍（不依赖脚本）：
+
+```bash
+# 1. 拿 JaCoCo agent（只需要这一个 jar）
+curl -sL -o jacocoagent.jar \
+  https://repo1.maven.org/maven2/org/jacoco/org.jacoco.agent/0.8.14/org.jacoco.agent-0.8.14-runtime.jar
+
+# 2. 带覆盖率跑演示应用
+java -javaagent:jacocoagent.jar=destfile=/tmp/demo-jacoco.exec \
+     -jar demo/springboot-demo/target/arthas-plugin-demo-0.0.1.jar --server.port=8080
+
+# 3. attach 后把控制台接到应用端口（脚本用 HTTP 发命令）
+#    mock --serve --serve-route /arthas/** --serve-target 127.0.0.1:8563
+```
+
+`watch` 同一个方法，默认看不到 `$jacocoData`：
+
+```text
+[arthas@1234]$ watch demo.DemoApplication$OrderService load -x 3 -n 1
+@Order[
+    id=@Long[7],
+    no=@String[REAL-7],
+    amount=@Double[99.0],
+]
+```
+
+临时关掉过滤就能看到它（看完记得打开）：
+
+```text
+[arthas@1234]$ options ignore-jacoco-field false
+@OrderService[
+    $jacocoData=@boolean[][
+        @Boolean[true],
+        @Boolean[true],
+    ],
+]
+[arthas@1234]$ options ignore-jacoco-field true
+```
+
+插桩过的类照样能 mock（早期版本会报 `attempted to change the schema (add/remove fields)`）：
+
+```text
+[arthas@1234]$ mock demo.DemoApplication\$OrderService load -a '#this.returnObj=new demo.DemoApplication$Order(#this.params[0], "JACOCO-7", 1.0)'
+Mock installed. Rule #1 added (method now has 1 rule).
+$ curl -s localhost:8080/order/7
+{"id":7,"no":"JACOCO-7","amount":1.0}
+```
+
+上面每一步（含 `jacoco.exec` 是否真生成）都由下面这条命令自动跑一遍：
+
+```bash
+python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.6.jar
+```
+
 ## Full chain without building anything by hand
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py
+python3 tools/python-mock/demo_client_drives_mock.py      # mock 全链路（含 --serve + HTTP 下发）
+python3 tools/python-mock/jacoco_field_demo.py            # JaCoCo 插桩下看对象 + mock 照样生效
 ```
 
 That script packages the plugin and this app if needed, unpacks Arthas into `.cache/`, starts the app, attaches, injects
