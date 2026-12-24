@@ -222,11 +222,14 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(["mock a.B c --clear", "mock --clear-all"], self.console.commands)
 
     def test_route_helpers(self):
-        self.console.replies["springboot --list"] = (
-            "SUCCEEDED", ["Injected proxy routes:\n  /ext/** -> 127.0.0.1:1 (plain)\n\nTotal: 1"])
-        self.assertEqual(["/ext/** -> 127.0.0.1:1 (plain)"], self.client.list_proxy_routes())
+        self.console.replies["mock --list"] = (
+            "SUCCEEDED", ["Proxy routes:\n  /ext/** -> 127.0.0.1:1 (spring-mvc, plain)\n"])
+        self.assertEqual(["/ext/** -> 127.0.0.1:1 (spring-mvc, plain)"], self.client.list_proxy_routes())
+        self.client.serve_console("/ext/**", encrypt=True, key="k", iv="i")
+        self.assertEqual("mock --serve --serve-route /ext/** --encrypt --encrypt-secret k:i",
+                         self.console.commands[-1])
         self.client.remove_proxy_route("/ext/**")
-        self.assertEqual("springboot --remove --route /ext/**", self.console.commands[-1])
+        self.assertEqual("mock --serve-off", self.console.commands[-1])
 
 
 class EncryptedClientTest(unittest.TestCase):

@@ -72,7 +72,10 @@ import ognl.OgnlRuntime;
 " 15. 同一方法多条规则, 不同 case 不同效果: mock com.demo.OrderService getOrder --trace-id --when '#traceId.startsWith(\"bbbb\")' -a '#this.returnObj=new com.demo.Order(\"CASE-B\", 2)'\n" +
 " 16. 把 traceId 塞进返回值: mock com.demo.OrderService getOrder --trace-id -a '#this.returnObj=\"trace=\"+#traceId'\n" +
 " 17. 先看 traceId 藏在哪(不装规则、不改状态): mock --trace-id; 指定 MDC key: mock ... --trace-id-key requestId --trace-id\n" +
-" 18. 按 id 管理整条规则(--list 里每条开头的 #N): mock --disable 3 / mock --enable 3 / mock --remove 3\n")
+" 18. 按 id 管理整条规则(--list 里每条开头的 #N): mock --disable 3 / mock --enable 3 / mock --remove 3\n" +
+" 19. 把 Arthas 控制台挂到应用端口(脚本用HTTP下发,端口自动探测): mock --serve\n" +
+" 20. 换路径/加密: mock --serve --serve-route /diag/** --encrypt --encrypt-secret demo-key:0123456789abcdef\n" +
+" 21. 撤掉本插件注入的所有控制台入口: mock --serve-off\n")
 public class MockCommand extends AnnotatedCommand {
 
     private static final Logger logger = LoggerFactory.getLogger(MockCommand.class);
@@ -94,6 +97,12 @@ public class MockCommand extends AnnotatedCommand {
     private String enableRule;
     private String disableRule;
     private String removeRule;
+    private boolean serve = false;
+    private String serveRoute;
+    private String serveTarget;
+    private boolean serveOff = false;
+    private boolean encrypt = false;
+    private String encryptSecret;
 
     /** 另一条命令（watch/trace 或上一次 HTTP exec）刚释放会话锁时的等待上限。 */
     private static final long LOCK_WAIT_MILLIS = 2000L;
@@ -136,6 +145,43 @@ public class MockCommand extends AnnotatedCommand {
     @Description("Delete a whole rule by its id, e.g. --remove 3")
     public void setRemoveRule(String removeRule) {
         this.removeRule = removeRule;
+    }
+
+    @Option(longName = "serve", flag = true)
+    @Description("Open the Arthas HTTP console on the application port (route /arthas/**, port auto-detected). "
+            + "Combine with a rule to inject the route and install the rule in one command")
+    public void setServe(boolean serve) {
+        this.serve = serve;
+    }
+
+    @Option(longName = "serve-route")
+    @Description("Route pattern for --serve, default /arthas/**; using it alone also turns --serve on")
+    public void setServeRoute(String serveRoute) {
+        this.serveRoute = serveRoute;
+    }
+
+    @Option(longName = "serve-target")
+    @Description("Forward target host:port for --serve, default 127.0.0.1:<detected Arthas HTTP port>")
+    public void setServeTarget(String serveTarget) {
+        this.serveTarget = serveTarget;
+    }
+
+    @Option(longName = "serve-off", flag = true)
+    @Description("Remove every console route injected by this plugin (no path needed)")
+    public void setServeOff(boolean serveOff) {
+        this.serveOff = serveOff;
+    }
+
+    @Option(longName = "encrypt", flag = true)
+    @Description("Encrypt the proxied payload with AES/CBC/PKCS5Padding (needs --serve)")
+    public void setEncrypt(boolean encrypt) {
+        this.encrypt = encrypt;
+    }
+
+    @Option(longName = "encrypt-secret")
+    @Description("AES key:iv for --encrypt, default arthas:0123456789abcdef")
+    public void setEncryptSecret(String encryptSecret) {
+        this.encryptSecret = encryptSecret;
     }
 
     @Argument(index = 0, argName = "class-pattern", required = false)
@@ -330,10 +376,37 @@ public class MockCommand extends AnnotatedCommand {
                 return;
             }
 
+            // 控制台入口：--serve-off 一把撤干净，--serve 注入路由（可和装规则写在同一条命令里）
+            if (serveOff) {
+                int removed = ConsoleRoutes.removeAll();
+                process.end(0, removed == 0 ? "No console route to remove."
+                        : "Removed " + removed + " console route(s).");
+                return;
+            }
+            String serveMessage = null;
+            if (serveRequested()) {
+                serveMessage = installConsoleRoute(process, inst);
+                if (serveMessage == null) {
+                    return;
+                }
+            } else if (encryptRequested()) {
+                process.end(-1, "--encrypt / --encrypt-secret need --serve (or --serve-route).");
+                return;
+            }
+
             // --list 与单独 --trace-id（不带 class-pattern）单独处理，不装规则
             boolean detectTraceId = traceId && classPattern == null && !clear && !clearAll;
             if (list) {
                 String listed = formatMockList(describeRuntimeMocks(runtimeAdviceClass));
+                java.util.List<String> routes = ConsoleRoutes.describe();
+                if (!routes.isEmpty()) {
+                    StringBuilder builder = new StringBuilder(listed);
+                    builder.append("\nProxy routes:");
+                    for (String route : routes) {
+                        builder.append("\n  ").append(route);
+                    }
+                    listed = builder.toString();
+                }
                 if (detectTraceId) {
                     listed = listed + "\n" + String.join("\n", TraceVariableResolver.detect(inst));
                 }
@@ -365,8 +438,12 @@ public class MockCommand extends AnnotatedCommand {
                 return;
             }
 
-            // 检查必要参数
+            // 只开入口、没带规则：到这里就可以返回了
             if (classPattern == null || methodPattern == null) {
+                if (serveMessage != null) {
+                    process.end(0, serveMessage);
+                    return;
+                }
                 process.end(-1, "class-pattern and method-pattern are required.");
                 return;
             }
@@ -446,6 +523,9 @@ public class MockCommand extends AnnotatedCommand {
             String installedMessage = ruleOutput.length() == 0
                     ? "Mock installed."
                     : "Mock installed.\n" + ruleOutput.toString().trim();
+            if (serveMessage != null) {
+                installedMessage = serveMessage + "\n" + installedMessage;
+            }
             process.appendResult(EnhancerModelFactory.create(affect, true, installedMessage));
             if (ruleOutput.length() > 0) {
                 EchoModel ruleEcho = new EchoModel();
@@ -478,6 +558,105 @@ public class MockCommand extends AnnotatedCommand {
         }
         Method method = runtimeAdviceClass.getMethod("describeMocks");
         return (List<String>) method.invoke(null);
+    }
+
+    /** --serve 或 --serve-route 任一出现都算要开入口。 */
+    private boolean serveRequested() {
+        return serve || (serveRoute != null && !serveRoute.trim().isEmpty())
+                || (serveTarget != null && !serveTarget.trim().isEmpty());
+    }
+
+    private boolean encryptRequested() {
+        return encrypt || (encryptSecret != null && !encryptSecret.trim().isEmpty());
+    }
+
+    /**
+     * 在应用端口上开一个指向 Arthas HTTP 控制台的路由。
+     *
+     * @return 成功时的提示文案；失败时已经 end(-1, ...) 并返回 null
+     */
+    private String installConsoleRoute(CommandProcess process, Instrumentation inst) {
+        String route = SpringHttpProxyInstaller.SpringProxyConfig.normalizeRoute(
+                serveRoute == null || serveRoute.trim().isEmpty() ? "/arthas/**" : serveRoute);
+        String targetHost = "127.0.0.1";
+        int port = -1;
+        if (serveTarget != null && !serveTarget.trim().isEmpty()) {
+            String value = serveTarget.trim();
+            int separator = value.lastIndexOf(':');
+            if (separator <= 0 || separator == value.length() - 1) {
+                process.end(-1, "--serve-target expects host:port, e.g. 127.0.0.1:8563");
+                return null;
+            }
+            targetHost = value.substring(0, separator);
+            try {
+                port = Integer.parseInt(value.substring(separator + 1).trim());
+            } catch (NumberFormatException e) {
+                process.end(-1, "--serve-target expects host:port, e.g. 127.0.0.1:8563");
+                return null;
+            }
+        } else {
+            port = ArthasConsolePort.detect();
+            if (port <= 0) {
+                process.end(-1, "Arthas HTTP console is off in this JVM (attach with --http-port <port> first), "
+                        + "so there is nothing to proxy. Nothing was injected.");
+                return null;
+            }
+        }
+        String[] secret = resolveEncryptSecret();
+        SpringHttpProxyInstaller.SpringProxyConfig config = new SpringHttpProxyInstaller.SpringProxyConfig(
+                route, targetHost, port, encrypt, secret[0], secret[1]);
+        if (ConsoleRoutes.isServed(route)) {
+            return "Console route already served: " + route + " -> " + targetHost + ":" + port
+                    + ". Nothing injected again; mock --list shows it, mock --serve-off removes it.";
+        }
+        try {
+            ConsoleRoutes.Outcome outcome = ConsoleRoutes.install(config, inst);
+            if (outcome.getInstalled() <= 0) {
+                if (outcome.hasConflicts()) {
+                    process.end(-1, String.join(" ", outcome.getConflicts()));
+                    return null;
+                }
+                String detail = outcome.getErrors().isEmpty() ? ""
+                        : " (" + String.join("; ", outcome.getErrors()) + ")";
+                process.end(-1, "No Spring MVC / WebFlux application found in this JVM"
+                        + detail + ". --serve only works inside a Spring application.");
+                return null;
+            }
+            String prefix = config.getRoutePrefix();
+            StringBuilder message = new StringBuilder("Console route ready: ").append(route)
+                    .append(" -> ").append(targetHost).append(':').append(port)
+                    .append(" (").append(outcome.describeStack()).append(", ")
+                    .append(encrypt ? ConsoleForwarder.AES : "plain").append("). ");
+            message.append("Scripts can POST {\"action\":\"exec\",\"command\":\"mock --list\"} to ")
+                    .append(prefix).append("/api");
+            if (outcome.hasConflicts()) {
+                message.append(' ').append(String.join(" ", outcome.getConflicts()));
+            }
+            return message.toString();
+        } catch (Throwable e) {
+            logger.warn("mock --serve failed", e);
+            String reason = e.getMessage() == null ? e.getClass().getName() : e.getMessage();
+            process.end(-1, "mock --serve failed: " + reason);
+            return null;
+        }
+    }
+
+    /** {@code --encrypt-secret key:iv}，不写就用默认 arthas:0123456789abcdef。 */
+    private String[] resolveEncryptSecret() {
+        String key = "arthas";
+        String iv = "0123456789abcdef";
+        if (encryptSecret != null && !encryptSecret.trim().isEmpty()) {
+            String value = encryptSecret.trim();
+            int separator = value.indexOf(':');
+            if (separator > 0) {
+                key = value.substring(0, separator);
+                String tail = value.substring(separator + 1);
+                iv = tail.isEmpty() ? iv : tail;
+            } else {
+                key = value;
+            }
+        }
+        return new String[] { key, iv };
     }
 
     /** 同一时刻只允许一种按 id 的操作，返回 "enable"/"disable"/"remove" 或 null。 */

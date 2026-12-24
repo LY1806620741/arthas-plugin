@@ -136,7 +136,7 @@ class SpringBootCommandTest {
                 .filter(value -> value instanceof com.taobao.arthas.core.command.model.EchoModel)
                 .map(value -> ((com.taobao.arthas.core.command.model.EchoModel) value).getContent())
                 .reduce("", String::concat);
-        Assertions.assertTrue(listed.contains("/arthas/removable/** -> 127.0.0.1:" + targetPort + " (plain)"),
+        Assertions.assertTrue(listed.contains("/arthas/removable/** -> 127.0.0.1:" + targetPort + " (spring-mvc, plain)"),
                 "list 未列出已注入路由: " + listed);
 
         SpringBootCommand removeCommand = new SpringBootCommand();

@@ -1,6 +1,8 @@
 package io.github.ly1806620741.arthas.plugin;
 
-import java.io.ByteArrayOutputStream;
+import com.alibaba.arthas.deps.org.slf4j.Logger;
+import com.alibaba.arthas.deps.org.slf4j.LoggerFactory;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -11,28 +13,20 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.zip.GZIPInputStream;
-
-import javax.crypto.Cipher;
-import javax.crypto.spec.IvParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
-
 final class SpringHttpProxyInstaller {
+
+	private static final Logger logger = LoggerFactory.getLogger(SpringHttpProxyInstaller.class);
 
 	private static final String LIVE_BEANS_VIEW_CLASS = "org.springframework.context.support.LiveBeansView";
 	private static final String APPLICATION_CONTEXTS_FIELD = "applicationContexts";
@@ -47,10 +41,8 @@ final class SpringHttpProxyInstaller {
 	private static final String BUILDER_CONFIGURATION_CLASS =
 			"org.springframework.web.servlet.mvc.method.RequestMappingInfo$BuilderConfiguration";
 	private static final String HTTP_REQUEST_HANDLER_CLASS = "org.springframework.web.HttpRequestHandler";
-	private static final String AES = "AES/CBC/PKCS5Padding";
-	private static final String ENCRYPTION_HEADER = "X-Arthas-Proxy-Encrypted";
-	private static final List<String> HOP_BY_HOP_HEADERS = Arrays.asList(
-			"connection", "content-length", "host", "transfer-encoding");
+	private static final String AES = ConsoleForwarder.AES;
+	private static final String ENCRYPTION_HEADER = ConsoleForwarder.ENCRYPTION_HEADER;
 	private static final Map<String, RouteRegistration> ROUTES = new ConcurrentHashMap<String, RouteRegistration>();
 
 	private SpringHttpProxyInstaller() {
@@ -74,8 +66,8 @@ final class SpringHttpProxyInstaller {
 	}
 
 	static final class InstallResult {
-		private int installed;
-		private final List<String> conflicts = new ArrayList<String>();
+		int installed;
+		final List<String> conflicts = new ArrayList<String>();
 
 		int getInstalled() {
 			return installed;
@@ -94,9 +86,6 @@ final class SpringHttpProxyInstaller {
 		}
 	}
 
-	/**
-	 * 列出当前 JVM 里由本插件注入、且仍然有效的路由。
-	 */
 	static List<String> describeRoutes() {
 		Set<String> sorted = new java.util.TreeSet<String>();
 		for (Map.Entry<String, RouteRegistration> entry : ROUTES.entrySet()) {
@@ -111,39 +100,47 @@ final class SpringHttpProxyInstaller {
 	}
 
 	/**
-	 * 撤销指定路由（默认 /arthas/**）。
+	 * 撤销指定路由（默认 /arthas/**）：入口立即失效（访问返回 404），映射本身留着，方便再次 --serve 打开。
 	 */
 	static int remove(String routePattern) {
 		String pattern = SpringProxyConfig.normalizeRoute(routePattern);
-		int removed = 0;
-		for (Map.Entry<String, RouteRegistration> entry : new ArrayList<Map.Entry<String, RouteRegistration>>(
-				ROUTES.entrySet())) {
-			RouteRegistration registration = entry.getValue();
+		boolean closedAny = false;
+		for (RouteRegistration registration : new ArrayList<RouteRegistration>(ROUTES.values())) {
 			if (!pattern.equals(registration.getRoutePattern())) {
 				continue;
 			}
-			if (registration.unregister()) {
-				removed++;
-			}
-			ROUTES.remove(entry.getKey(), registration);
+			registration.hardUnregister();
+			ROUTES.remove(registrationKeyOf(registration), registration);
+			closedAny = true;
 		}
-		return removed;
+		return closedAny ? 1 : 0;
 	}
 
 	/**
-	 * 撤销本插件注入的全部路由。
+	 * 撤销本插件注入的全部路由（软关闭，可再次打开）。
 	 */
 	static int removeAll() {
-		int removed = 0;
+		Set<String> closedPatterns = new LinkedHashSet<String>();
 		for (Map.Entry<String, RouteRegistration> entry : new ArrayList<Map.Entry<String, RouteRegistration>>(
 				ROUTES.entrySet())) {
-			RouteRegistration registration = entry.getValue();
-			if (registration.unregister()) {
-				removed++;
-			}
-			ROUTES.remove(entry.getKey(), registration);
+			entry.getValue().hardUnregister();
+			ROUTES.remove(entry.getKey(), entry.getValue());
+			closedPatterns.add(entry.getValue().getRoutePattern());
 		}
-		return removed;
+		return closedPatterns.size();
+	}
+
+	/**
+	 * 真正把映射从 Spring 里摘掉：只在 Arthas 退出（stop / 进程结束）时用，
+	 * 避免应用里残留一条指向已关闭控制台端口的幽灵路由。
+	 */
+	static void removeAllHard() {
+		for (Map.Entry<String, RouteRegistration> entry : new ArrayList<Map.Entry<String, RouteRegistration>>(
+				ROUTES.entrySet())) {
+			entry.getValue().hardUnregister();
+			ROUTES.remove(entry.getKey(), entry.getValue());
+		}
+		ROUTES.clear();
 	}
 
 	static Collection<Object> findApplicationContexts(Instrumentation instrumentation) throws Exception {
@@ -291,6 +288,14 @@ final class SpringHttpProxyInstaller {
 
 	private static void registerRoute(Object applicationContext, Object handlerMapping, SpringProxyConfig config)
 			throws Exception {
+		String registrationKey = Integer.toHexString(System.identityHashCode(applicationContext)) + "@"
+				+ config.getRoutePattern();
+		RouteRegistration previous = ROUTES.remove(registrationKey);
+		if (previous != null) {
+			// 同一条路由再次 --serve：先把旧映射真正摘掉，避免同一路径重复注册
+			previous.hardUnregister();
+		}
+
 		ClassLoader classLoader = resolveClassLoader(applicationContext.getClass().getClassLoader());
 		Class<?> requestHandlerClass = Class.forName(HTTP_REQUEST_HANDLER_CLASS, false, classLoader);
 		Method handleRequestMethod = requestHandlerClass.getMethod("handleRequest",
@@ -299,18 +304,11 @@ final class SpringHttpProxyInstaller {
 				new HttpProxyInvocationHandler(config));
 		Object mappingInfo = buildRequestMappingInfo(handlerMapping, classLoader, config.getRoutePattern());
 
-		String registrationKey = Integer.toHexString(System.identityHashCode(applicationContext)) + "@"
-				+ config.getRoutePattern();
-		RouteRegistration previous = ROUTES.remove(registrationKey);
-		if (previous != null) {
-			previous.unregister();
-		}
-
 		String conflictingPattern = findConflictingPattern(handlerMapping, config.getRoutePattern());
 		if (conflictingPattern != null) {
 			throw new RouteConflictException("Route " + config.getRoutePattern()
 					+ " conflicts with an existing Spring MVC mapping (" + conflictingPattern + "). "
-					+ "Choose another --route, or remove the application mapping first.");
+					+ "Choose another --serve-route, or remove the application mapping first.");
 		}
 
 		Method registerMapping = handlerMapping.getClass().getMethod("registerMapping", mappingInfo.getClass(),
@@ -322,11 +320,36 @@ final class SpringHttpProxyInstaller {
 			if (cause instanceof IllegalStateException) {
 				throw new RouteConflictException("Route " + config.getRoutePattern()
 						+ " conflicts with an existing Spring MVC mapping (" + cause.getMessage() + "). "
-						+ "Choose another --route, or remove the application mapping first.");
+						+ "Choose another --serve-route, or remove the application mapping first.");
 			}
 			throw e;
 		}
-		ROUTES.put(registrationKey, new RouteRegistration(handlerMapping, mappingInfo, config));
+		RouteRegistration registration = new RouteRegistration(handlerMapping, mappingInfo, config);
+		if (!registration.isStillRegistered()) {
+			// 注册没有生效时不要假装成功，否则使用者会看到一条“开了但 404”的入口
+			throw new IllegalStateException("Spring MVC handler mapping did not accept route "
+					+ config.getRoutePattern() + " (mapping=" + handlerMapping.getClass().getName() + ")");
+		}
+		ROUTES.put(registrationKey, registration);
+	}
+
+	/** 判断某个 mapping 是不是本插件自己注册的，查重时跳过自己。 */
+	private static String registrationKeyOf(RouteRegistration registration) {
+		for (Map.Entry<String, RouteRegistration> entry : ROUTES.entrySet()) {
+			if (entry.getValue() == registration) {
+				return entry.getKey();
+			}
+		}
+		return null;
+	}
+
+	private static boolean isOwnMapping(Object mappingInfo) {
+		for (RouteRegistration registration : ROUTES.values()) {
+			if (registration.mappingInfo == mappingInfo) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -334,7 +357,7 @@ final class SpringHttpProxyInstaller {
 	 * <p>Spring 的 {@code registerMapping} 对完全相同的模式不会报错（两个 mapping 共存、按具体度择优），
 	 * 所以这里自己比对一遍，避免"注入成功但请求被应用原有 handler 抢走"的静默失败。
 	 */
-	private static String findConflictingPattern(Object handlerMapping, String routePattern) throws Exception {
+	static String findConflictingPattern(Object handlerMapping, String routePattern) throws Exception {
 		Method getHandlerMethods = handlerMapping.getClass().getMethod("getHandlerMethods");
 		Object handlerMethods = getHandlerMethods.invoke(handlerMapping);
 		if (!(handlerMethods instanceof Map)) {
@@ -343,9 +366,15 @@ final class SpringHttpProxyInstaller {
 		String plainPattern = routePattern.endsWith("/**")
 				? routePattern.substring(0, routePattern.length() - 3)
 				: routePattern;
+		String shadowPrefix = plainPattern + "/";
 		for (Object mappingInfo : ((Map<?, ?>) handlerMethods).keySet()) {
+			if (isOwnMapping(mappingInfo)) {
+				continue;
+			}
 			for (String existing : extractPatterns(mappingInfo)) {
-				if (existing.equals(routePattern) || existing.equals(plainPattern)) {
+				// 完全同路径，或者应用已有接口落在这条前缀下面（注入后会被我们遮蔽），都算冲突
+				if (existing.equals(routePattern) || existing.equals(plainPattern)
+						|| existing.startsWith(shadowPrefix)) {
 					return existing;
 				}
 			}
@@ -353,7 +382,7 @@ final class SpringHttpProxyInstaller {
 		return null;
 	}
 
-	private static Set<String> extractPatterns(Object mappingInfo) {
+	static Set<String> extractPatterns(Object mappingInfo) {
 		Set<String> patterns = new LinkedHashSet<String>();
 		collectPatterns(patterns, mappingInfo, "getPatternsCondition", "getPatterns");
 		collectPatterns(patterns, mappingInfo, "getPathPatternsCondition", "getPatternValues");
@@ -363,11 +392,15 @@ final class SpringHttpProxyInstaller {
 	private static void collectPatterns(Set<String> patterns, Object mappingInfo, String conditionGetter,
 			String valuesGetter) {
 		try {
-			Object condition = mappingInfo.getClass().getMethod(conditionGetter).invoke(mappingInfo);
+			Method conditionMethod = mappingInfo.getClass().getMethod(conditionGetter);
+			conditionMethod.setAccessible(true);
+			Object condition = conditionMethod.invoke(mappingInfo);
 			if (condition == null) {
 				return;
 			}
-			Object values = condition.getClass().getMethod(valuesGetter).invoke(condition);
+			Method valuesMethod = condition.getClass().getMethod(valuesGetter);
+			valuesMethod.setAccessible(true);
+			Object values = valuesMethod.invoke(condition);
 			if (values instanceof Collection) {
 				for (Object value : (Collection<?>) values) {
 					if (value != null) {
@@ -474,13 +507,17 @@ final class SpringHttpProxyInstaller {
 			this.config = config;
 		}
 
+		private void hardUnregister() {
+			unregister();
+		}
+
 		private String getRoutePattern() {
 			return config.getRoutePattern();
 		}
 
 		private String describe() {
 			return config.getRoutePattern() + " -> " + config.getTargetHost() + ":" + config.getTargetPort()
-					+ (config.isEncrypt() ? " (AES)" : " (plain)");
+					+ " (spring-mvc, " + (config.isEncrypt() ? ConsoleForwarder.AES : "plain") + ")";
 		}
 
 		private boolean unregister() {
@@ -539,122 +576,64 @@ final class SpringHttpProxyInstaller {
 		}
 
 		private void handle(Object request, Object response) throws IOException {
-			HttpURLConnection connection = null;
 			try {
-				connection = (HttpURLConnection) new URL(buildTargetUrl(request)).openConnection();
-				connection.setInstanceFollowRedirects(false);
-				String requestMethod = invokeString(request, "getMethod");
-				connection.setRequestMethod(requestMethod);
-				copyRequestHeaders(request, connection);
-				byte[] requestBody = readAllBytes((InputStream) request.getClass().getMethod("getInputStream")
-						.invoke(request));
-				if (config.isEncrypt() && requestBody.length > 0) {
-					requestBody = decryptPayload(requestBody, config);
-				}
-				if (shouldWriteBody(requestMethod, requestBody)) {
-					connection.setDoOutput(true);
-					connection.setRequestProperty("Content-Length", Integer.toString(requestBody.length));
-					try (OutputStream outputStream = connection.getOutputStream()) {
-						outputStream.write(requestBody);
+				String method = invokeString(request, "getMethod");
+				String relativePath = resolveRelativePath(request);
+				String queryString = invokeNullableString(request, "getQueryString");
+				Map<String, List<String>> headers = collectRequestHeaders(request);
+				byte[] requestBody = ConsoleForwarder.readAll((InputStream) request.getClass()
+						.getMethod("getInputStream").invoke(request));
+				ConsoleForwarder.Result result = ConsoleForwarder.forward(config, method, relativePath, queryString,
+						headers, requestBody);
+				setStatus(response, result.getStatus());
+				for (Map.Entry<String, List<String>> entry : result.getHeaders().entrySet()) {
+					for (String value : entry.getValue()) {
+						addHeader(response, entry.getKey(), value);
 					}
 				}
-				setStatus(response, connection.getResponseCode());
-				copyResponseHeaders(connection, response);
-				byte[] responseBody = readConnectionBody(connection);
-				if (config.isEncrypt() && responseBody.length > 0) {
-					responseBody = encryptPayload(responseBody, config);
-					setHeader(response, ENCRYPTION_HEADER, AES);
-					setHeader(response, "Content-Type", "text/plain;charset=UTF-8");
-				}
-				writeResponseBody(response, responseBody);
+				writeResponseBody(response, result.getBody());
 			} catch (Exception e) {
 				sendError(response, 502, "Arthas proxy failed: " + e.getMessage());
-			} finally {
-				if (connection != null) {
-					connection.disconnect();
-				}
 			}
 		}
 
-		private String buildTargetUrl(Object request) throws Exception {
+		/** 去掉 contextPath 和路由前缀，剩下的路径交给 Arthas HTTP 控制台。 */
+		private String resolveRelativePath(Object request) throws Exception {
 			String requestUri = invokeString(request, "getRequestURI");
 			String contextPath = invokeNullableString(request, "getContextPath");
-			String queryString = invokeNullableString(request, "getQueryString");
 			String path = requestUri;
 			if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
 				path = path.substring(contextPath.length());
 			}
 			String routePrefix = config.getRoutePrefix();
-			String forwardedPath = path.startsWith(routePrefix) ? path.substring(routePrefix.length()) : path;
-			if (forwardedPath.isEmpty()) {
-				forwardedPath = "/";
-			}
-			StringBuilder builder = new StringBuilder("http://")
-					.append(config.getTargetHost())
-					.append(':')
-					.append(config.getTargetPort());
-			if (!forwardedPath.startsWith("/")) {
-				builder.append('/');
-			}
-			builder.append(forwardedPath);
-			if (queryString != null && !queryString.isEmpty()) {
-				builder.append('?').append(queryString);
-			}
-			return builder.toString();
+			return path.startsWith(routePrefix) ? path.substring(routePrefix.length()) : path;
 		}
 
-		private void copyRequestHeaders(Object request, HttpURLConnection connection) throws Exception {
+		private Map<String, List<String>> collectRequestHeaders(Object request) throws Exception {
+			Map<String, List<String>> headers = new LinkedHashMap<String, List<String>>();
 			Object headerNames = request.getClass().getMethod("getHeaderNames").invoke(request);
-			if (!(headerNames instanceof java.util.Enumeration)) {
-				return;
+			if (!(headerNames instanceof Enumeration)) {
+				return headers;
 			}
-			java.util.Enumeration<?> enumeration = (java.util.Enumeration<?>) headerNames;
+			Enumeration<?> enumeration = (Enumeration<?>) headerNames;
 			while (enumeration.hasMoreElements()) {
 				String headerName = String.valueOf(enumeration.nextElement());
-				if (shouldSkipHeader(headerName) || ENCRYPTION_HEADER.equalsIgnoreCase(headerName)) {
+				Object values = request.getClass().getMethod("getHeaders", String.class).invoke(request, headerName);
+				if (!(values instanceof Enumeration)) {
 					continue;
 				}
-				Object headers = request.getClass().getMethod("getHeaders", String.class).invoke(request, headerName);
-				if (!(headers instanceof java.util.Enumeration)) {
-					continue;
+				List<String> collected = new ArrayList<String>();
+				Enumeration<?> valueEnumeration = (Enumeration<?>) values;
+				while (valueEnumeration.hasMoreElements()) {
+					collected.add(String.valueOf(valueEnumeration.nextElement()));
 				}
-				java.util.Enumeration<?> values = (java.util.Enumeration<?>) headers;
-				while (values.hasMoreElements()) {
-					connection.addRequestProperty(headerName, String.valueOf(values.nextElement()));
-				}
+				headers.put(headerName, collected);
 			}
-		}
-
-		private void copyResponseHeaders(HttpURLConnection connection, Object response) throws Exception {
-			for (Map.Entry<String, List<String>> entry : connection.getHeaderFields().entrySet()) {
-				if (entry.getKey() == null || shouldSkipHeader(entry.getKey())) {
-					continue;
-				}
-				for (String value : entry.getValue()) {
-					addHeader(response, entry.getKey(), value);
-				}
-			}
-		}
-
-		private byte[] readConnectionBody(HttpURLConnection connection) throws IOException {
-			InputStream inputStream = connection.getResponseCode() >= 400 ? connection.getErrorStream()
-					: connection.getInputStream();
-			if (inputStream == null) {
-				return new byte[0];
-			}
-			String contentEncoding = connection.getContentEncoding();
-			if (contentEncoding != null && contentEncoding.toLowerCase().contains("gzip")) {
-				return readAllBytes(new GZIPInputStream(inputStream));
-			}
-			return readAllBytes(inputStream);
+			return headers;
 		}
 
 		private void setStatus(Object response, int statusCode) throws Exception {
 			response.getClass().getMethod("setStatus", int.class).invoke(response, Integer.valueOf(statusCode));
-		}
-
-		private void setHeader(Object response, String name, String value) throws Exception {
-			response.getClass().getMethod("setHeader", String.class, String.class).invoke(response, name, value);
 		}
 
 		private void addHeader(Object response, String name, String value) throws Exception {
@@ -680,33 +659,6 @@ final class SpringHttpProxyInstaller {
 			}
 		}
 
-		private byte[] encryptPayload(byte[] body, SpringProxyConfig config) throws GeneralSecurityException {
-			Cipher cipher = Cipher.getInstance(AES);
-			cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(normalizeKey(config.getEncryptKey()), "AES"),
-					new IvParameterSpec(normalizeKey(config.getEncryptIv())));
-			return Base64.getEncoder().encode(cipher.doFinal(body));
-		}
-
-		private byte[] decryptPayload(byte[] body, SpringProxyConfig config) throws GeneralSecurityException {
-			Cipher cipher = Cipher.getInstance(AES);
-			cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(normalizeKey(config.getEncryptKey()), "AES"),
-					new IvParameterSpec(normalizeKey(config.getEncryptIv())));
-			return cipher.doFinal(Base64.getDecoder().decode(new String(body, StandardCharsets.UTF_8).trim()));
-		}
-
-		private boolean shouldWriteBody(String method, byte[] body) {
-			return body != null && body.length > 0 && !"GET".equalsIgnoreCase(method)
-					&& !"HEAD".equalsIgnoreCase(method);
-		}
-
-		private boolean shouldSkipHeader(String headerName) {
-			return HOP_BY_HOP_HEADERS.contains(headerName.toLowerCase());
-		}
-
-		private byte[] normalizeKey(String value) {
-			return Arrays.copyOf(value.getBytes(StandardCharsets.UTF_8), 16);
-		}
-
 		private String invokeString(Object target, String methodName) throws Exception {
 			Object value = target.getClass().getMethod(methodName).invoke(target);
 			return value == null ? null : String.valueOf(value);
@@ -716,22 +668,5 @@ final class SpringHttpProxyInstaller {
 			Object value = target.getClass().getMethod(methodName).invoke(target);
 			return value == null ? null : String.valueOf(value);
 		}
-
-		private byte[] readAllBytes(InputStream inputStream) throws IOException {
-			if (inputStream == null) {
-				return new byte[0];
-			}
-			try (InputStream in = inputStream; ByteArrayOutputStream outputStream = new ByteArrayOutputStream()) {
-				byte[] buffer = new byte[4096];
-				int read;
-				while ((read = in.read(buffer)) != -1) {
-					outputStream.write(buffer, 0, read);
-				}
-				return outputStream.toByteArray();
-			}
-		}
 	}
 }
-
-
-

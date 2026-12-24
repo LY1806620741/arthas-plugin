@@ -4,17 +4,17 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#环境要求)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#环境要求)
-[![测试](https://img.shields.io/badge/tests-58%20%E5%8D%95%E6%B5%8B%20%2B%2016%20%E9%9B%86%E6%88%90%20%2B%2020%20py-brightgreen.svg)](#回归测试)
+[![测试](https://img.shields.io/badge/tests-69%20%E5%8D%95%E6%B5%8B%20%2B%2019%20%E9%9B%86%E6%88%90%20%2B%2020%20py-brightgreen.svg)](#回归测试)
 [![English](https://img.shields.io/badge/README-English-blue.svg)](README.md)
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
 
 - **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。表达式里可用 `#traceId`（**默认关闭**，某条规则加 `--trace-id` 才解析，不影响其它规则性能），来源自动适配 **SLF4J MDC**、**OpenTelemetry**、**SkyWalking**。
-- **`springboot`**：把 Arthas 的 HTTP 控制台通过 Spring MVC 应用自己的端口代理出来，可选 AES 加密；路由可运行时列出 / 撤销，且不会静默覆盖应用自己的映射。
+- **`mock --serve`**：把 Arthas 的 HTTP 控制台通过 **Spring MVC 或 WebFlux** 应用自己的端口暴露出来，可选 AES 加密；路由可运行时列出 / 撤销，Arthas 退出时自动复原，且不会静默覆盖应用自己的映射。
 
-交付物只有一个 jar：`arthas-plugin-0.0.7.jar`，作用是**增强官方 `arthas-core.jar`**。
+交付物只有一个 jar：`arthas-plugin-0.1.0.jar`，作用是**增强官方 `arthas-core.jar`**。
 
-> English version: [README.md](README.md) · **文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html>** · **可运行的演示工程：[`demo/springboot-demo`](demo/springboot-demo)**
+> English version: [README.md](README.md) · **文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html>** · **可运行的演示工程：[`demo/springboot-demo`](demo/springboot-demo)（MVC）、[`demo/webflux-demo`](demo/webflux-demo)（响应式）**
 
 ## 目录
 
@@ -22,7 +22,7 @@
 - [30 秒上手](#30-秒上手)
 - [mock：给方法造假数据](#mock给方法造假数据)
 - [按 case 分流：`--when` + `#traceId`](#按-case-分流when--traceid默认关闭按条开启)
-- [springboot：把控制台代理出来](#springboot把控制台代理出来)
+- [把控制台暴露到应用端口：`mock --serve`](#把控制台暴露到应用端口mock---servespring-mvc--webflux)
 - [回归测试](#回归测试)
 - [排错表](#排错表)
 - [常见问题](#常见问题)
@@ -42,7 +42,7 @@
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. 执行增强包（替换 arthas-core.jar，原文件备份为 arthas-core.jar.bak）
-java -jar /path/to/arthas-plugin-0.0.7.jar
+java -jar /path/to/arthas-plugin-0.1.0.jar
 
 # 3. 照常启动 Arthas，attach 到你的应用
 ./as.sh          # 或 java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ java -jar /path/to/arthas-plugin-0.0.7.jar
 
 ```text
 version        4.1.7
-plugin_version 0.0.6 (2026-12-24 11:43:24 +08:00)
+plugin_version 0.1.0 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` 走 OGNL 求值，先关掉 strict（每个会话关一次即可）：
@@ -70,8 +70,8 @@ options strict false
 | 让某个方法抛异常，验证降级/重试 | `mock com.demo.OrderService load -e 'new java.lang.IllegalStateException("boom")'` |
 | 看清 traceId 到底藏在哪（只读探测） | `mock --trace-id` |
 | 撤销全部 mock | `mock --clear-all` |
-| 把 Arthas 控制台从应用端口暴露出去 | `springboot --proxy-http --route /arthas/**` |
-| 撤销注入的路由 | `springboot --remove-all` |
+| 把 Arthas 控制台从应用端口暴露出去 | `mock --serve --serve-route /arthas/**` |
+| 撤销注入的路由 | `mock --serve-off` |
 | 用 Python 脚本下发 mock 并回归 | `python3 tools/python-mock/demo_client_drives_mock.py` |
 
 想先看真实链路：`python3 tools/python-mock/demo_client_drives_mock.py`（自己打包、解压 Arthas、起应用、attach、
@@ -320,110 +320,110 @@ mock com.demo.UserService save --when '#this.params[0].name.startsWith("test-")'
 另外 `startswith` / `endswith` 是 `startsWith` / `endsWith` 的宽松写法。
 `#this` 上可用：`params`、`clazz`、`method`、`returnObj`、`throwExp`、`json`、`skip`、`traceId`。
 
-## springboot：把控制台代理出来
+## 把控制台暴露到应用端口：`mock --serve`（Spring MVC + WebFlux）
+
+`mock --serve` 把**应用自己的端口**变成 Arthas HTTP 控制台入口，测试脚本或调试面板用最普通的 HTTP 就能下发命令：
+不用 telnet、不用额外开端口、不用改防火墙。**Spring MVC** 和 **WebFlux（响应式）** 两套栈都支持，命中哪套会直接告诉你。
 
 ```text
-springboot --proxy-http
-# Route injected successfully: /arthas/** -> 127.0.0.1:8563
+mock --serve
+# Console route ready: /arthas/** -> 127.0.0.1:8563 (spring-mvc, plain). Scripts can POST {"action":"exec","command":"mock --list"} to /arthas/api
 
-springboot --proxy-http --route /debug/arthas/** --target-host 127.0.0.1 --target-port 8563
-springboot --proxy-http --encrypt --encrypt-key arthas --encrypt-iv 0123456789abcdef
+mock --serve --serve-route /debug/arthas/**
+# Console route ready: /debug/arthas/** -> 127.0.0.1:8563 (spring-mvc, plain). ... /debug/arthas/api
+
+mock --serve --serve-route /diag/** --encrypt --encrypt-secret demo-key:0123456789abcdef
+# Console route ready: /diag/** -> 127.0.0.1:8563 (spring-mvc, AES/CBC/PKCS5Padding). ...
 ```
 
 ```bash
-curl http://127.0.0.1:8080/arthas/
+curl -s http://127.0.0.1:8080/arthas/api \
+  -H 'Content-Type: application/json' \
+  -d '{"action":"exec","command":"version"}'
 ```
 
-重复注入同一条路由是安全的：会先反注册旧路由再注入，不会报 `Ambiguous mapping`。
+| 参数 | 默认 | 作用 |
+| --- | --- | --- |
+| `--serve` | 关 | 注入控制台路由（唯一的开启开关） |
+| `--serve-route` | `/arthas/**` | 应用对外暴露的路径前缀 |
+| `--encrypt` + `--encrypt-secret key:iv` | 关 / `arthas:0123456789abcdef` | 请求体、响应体走 AES/CBC/PKCS5Padding + Base64 |
+| `--serve-target host:port` | 自动探测 | 覆盖控制台地址（代理别的端口 / sidecar） |
+| `--serve-off` | — | 一次性撤销**全部**路由，不带路径参数 |
 
-### 路由生命周期
+控制台端口不用手写：插件从运行中的 `ArthasBootstrap` 读 `getHttpPort()`，所以 `mock --serve` 自己就知道往哪转发。
+如果 attach 时没开 HTTP 端口，它当场拒绝，绝不会注入一条只能 502 的死路由：
 
 ```text
-springboot --list                       # 当前由本插件注入的路由
-# Injected proxy routes:
-#   /arthas/** -> 127.0.0.1:8563 (plain)
-
-springboot --remove --route /arthas/**  # Removed 1 proxy route(s) for /arthas/**.
-springboot --remove-all                 # Removed 2 proxy route(s).
+mock --serve
+# Arthas HTTP console is off in this JVM (attach with --http-port <port> first), so there is nothing to proxy. Nothing was injected.
 ```
 
-- **注入是幂等的**：同一 `--route` 重复执行会先反注册旧映射再注册新的（所以永远不会出现 `Ambiguous mapping`），
-  旧路由也会从 `--list` 里消失。
-- **撤离是校验过的，不是"发了就算"**：调完 `unregisterMapping` 会重新读 `getHandlerMethods()`，只有映射真的不在了
-  才报 `Removed`；撤销之后该路径回落到应用自己的处理逻辑（通常是 404）。
-- **冲突是提前检查的**：注册前会把这个路径和目标 `RequestMappingHandlerMapping` 上所有已有 `RequestMappingInfo`
-  逐一比对。如果应用自己已经占用 `/arthas/**`，会直接返回：
+### 生命周期
+
+```text
+mock --list
+# No active mocks.
+# Proxy routes:
+#   /arthas/** -> 127.0.0.1:8563 (spring-mvc, plain)
+
+mock --serve-off
+# Removed 1 console route(s).
+```
+
+- **幂等**：同一条路由重复 `--serve` 不会重复注入，直接回 `Console route already served: ...`，脚本可以放心重试。
+- **撤销是全量且校验过的**：`mock --serve-off` 之后会重新读 `getHandlerMethods()`（MVC）/ `DispatcherHandler` 链（WebFlux），
+  只有映射真的没了才回 `Removed`；该路径随即回落到应用自己的处理（通常是 404）。不接受路径参数 —— 一条命令一个状态，不会写错。
+- **Arthas 退出自动复原**：`stop`（以及 JVM 关闭）通过打在 Arthas `StopCommand` 上的补丁执行同一套撤销，
+  不会留下一条指向已关闭端口的幽灵路由。
+- **冲突在注入前就拒绝**：如果应用已经占了这个前缀（或前缀下的某个接口），插件一条都不注册，并给出可操作的提示：
 
   ```text
-  Route /conflict/** conflicts with an existing Spring MVC mapping (/conflict/**). Choose another --route, or remove the application mapping first.
+  Route /sample/** conflicts with an existing Spring MVC mapping (/sample/list). Choose another --serve-route, or remove the application mapping first.
   ```
 
-  这种情况下一律不注册，应用原有 handler 继续正常工作。（Spring 自己允许注册重复模式并静默覆盖你的 handler，
-  这个前置检查就是为了堵住这个坑。）
-- **部分失败会明说**：一个 JVM 里有多个 Spring 上下文时，若其中一个冲突，其余仍会注入，并把这句冲突信息附在成功行后面。
+  Spring 自己会允许重复注册，然后静默遮蔽你的 handler —— 这个检查就是防它。把 `--serve-route` 选在业务接口之外
+  （默认 `/arthas/**`）两者就能共存。
+- **部分失败会报，不会瞒**：一个 JVM 里有多个 Spring 上下文时，能注入的先注入，冲突信息追加在成功行后面。
 
-### Python 客户端：用 HTTP 下发 mock 并回归
+0.0.x 的 `springboot --proxy-http` 仍可用，作为 `mock --serve` 的**已弃用别名**（会打印提示），老脚本可以平滑迁移。
 
-`springboot --proxy-http --route /arthas/**` 把 Arthas 的 HTTP 控制台接到应用端口后，测试脚本就不需要 telnet 了：
-`POST /arthas/api`，body 是 `{"action":"exec","command":"..."}`，响应里的 `state` 是成功信号，`results[*].message`
-就是控制台里看到的文本（`mock --list` 的整张表都在一条 message 里）。仓库里的 `tools/python-mock/arthas_http_client.py`
-把这个协议包了一层：
+### Python 客户端：用 HTTP 下发 mock
+
+`mock --serve` 把控制台接到应用端口后，测试脚本完全不需要 telnet：`POST <prefix>/api`，body 是
+`{"action":"exec","command":"..."}`，看 `state` 判断成败，命令输出在 `results[*].message` 里（整个 `mock --list`
+表格作为一条 message 返回）。`tools/python-mock/arthas_http_client.py` 就是这个协议的封装：
 
 ```python
 from arthas_http_client import ArthasHttpClient
 
-client = ArthasHttpClient("http://127.0.0.1:8080/arthas")   # 路由已由 springboot 注入
+client = ArthasHttpClient("http://127.0.0.1:8080/arthas")   # 路由由 `mock --serve` 打开
 client.strict_off()
 client.install_mock("demo.DemoApplication$OrderService", "load",
                     after="#this.returnObj=null",
                     when='#traceId.startsWith("null-")',
-                    trace_id=True)                          # 只给这条规则开 #traceId
-rules = client.list_rules()       # -> 结构化规则：id / target / enabled / when / trace_id
-rule_id = rules[0]["id"]          # --list 里每行开头的 #N
-client.disable_rule(rule_id)      # 关闭整条规则（不命中）
-client.enable_rule(rule_id)       # 再打开
-client.remove_rule(rule_id)       # 删除整条规则
-print(client.list_mocks())        # -> 原始规则行
-client.clear_all()                # 用完清掉，行为回到真实逻辑
+                    trace_id=True)                          # 只让这一条规则解析 #traceId
+rules = client.list_rules()       # 结构化：id / target / enabled / when / trace_id
+rule_id = rules[0]["id"]          # 就是 --list 每行开头的 #N
+client.disable_rule(rule_id)      # 整条规则停止匹配
+client.enable_rule(rule_id)       # 再恢复匹配
+client.remove_rule(rule_id)       # 整条规则消失
+print(client.list_mocks())        # 原始规则行
+client.clear_all()                # 清掉规则，行为回到真实逻辑
 ```
 
-写用例时就是"下发 → 请求应用 → 断言"三步，失败信息直接来自 `CommandResult`（`state`、原始 JSON、行文本）。
-密文通道一样用，把 key/iv 传进去即可；`ArthasCommandError` 会带出控制台的原话，不会静默失败。
-连续下发命令偶尔会撞上 Arthas 的会话锁（`someone else is enhancing classes`）：插件侧最多等 2 秒，
-客户端也会自动重试 3 次，脚本里不用自己写重试。
+关键点：Python 侧只负责说 HTTP，mock 本身跑在 JVM 里。整条链路 —— 起应用、attach、`mock --serve`、装规则、按 traceId
+断言、`mock --serve-off`、断言 404 —— 一条命令即可：
+
+```bash
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.0.jar
+```
+
+加密路由就是同一个客户端带上 key/iv：
 
 ```python
 enc = ArthasHttpClient("http://127.0.0.1:8080/diag", key="demo-key", iv="0123456789abcdef")
 enc.exec("mock --list")
 ```
-
-完整流程（下发两条按 traceId 分流的规则 → 断言命中/不命中 → `--list` → `--clear-all` → 密文通道 → 客户端自己撤销路由）：
-
-```bash
-python3 tools/python-mock/demo_client_drives_mock.py
-```
-
-一个必须说明的边界：路由台账保存在 Arthas 插件自己的 ClassLoader 里。如果没执行 `--remove` 就 `stop`/断开 Arthas，
-映射仍留在应用里，而新起的 Arthas 会话台账是空的，也就无法再撤掉它——退出前先 `--remove`，或者重启 JVM。
-
-`--encrypt` 模式下**请求体必须是密文，响应体也会加密**，`Content-Type` 被改成 `text/plain;charset=UTF-8`，
-浏览器直接打开不可用，需要自己的客户端加解密：
-
-```python
-# 仓库自带的纯标准库实现，不需要 pycryptodome
-import sys; sys.path.insert(0, "tools/python-mock")
-import aes
-
-KEY, IV = "arthas", "0123456789abcdef"        # 插件会 UTF-8 编码后补零/截断到 16 字节
-body = aes.encrypt_b64('{"id": 1}', KEY, IV)  # 当作请求体发出去
-plain = aes.decrypt_b64(response_text, KEY, IV)  # 解响应，得到原始 JSON
-```
-
-填充是 **PKCS#5**（`N` 个值为 `N` 的字节），不是空格填充；`tools/python-mock/aes.py` 自带
-FIPS-197 与 NIST SP 800-38A 向量自检，端到端 demo 里还用它解真实插件的加密响应，等于互相验证了一遍。
-
-已知边界：只支持 Spring MVC（不支持 WebFlux）；转发是整包缓冲（非流式）；对称加密适合内部工具，
-不适合当公网网关；如果插件台账丢失（没 `--remove` 就断开 Arthas），残留映射只能靠重启 JVM 清除。
 
 ## 回归测试
 
@@ -456,7 +456,10 @@ python3 tools/python-mock/demo_client_drives_mock.py      # 真实 attach：HTTP
 | `-v` 打印增强字节码 | ✓ | ✓ 反编译内容出现在命令输出里 |
 | `--when` 多规则分流 | ✓ | ✓ 同一方法两条条件规则 + 兜底 |
 | `--when` + `-b`（直接返回 / 改入参） | ✓ | ✓ 只有命中 traceId 时才返回 `before-case` |
-| `springboot --list` / `--remove` / `--remove-all` | ✓ | ✓ 撤销后该路径回落 404 |
+| `mock --serve` / `mock --list` / `mock --serve-off`（MVC） | ✓ | ✓ 撤销后该路径回落 404 |
+| `mock --serve` 打在 WebFlux 应用上 | - | ✓ 真实响应式转发，标 `(webflux, plain)` |
+| 控制台没开时 `mock --serve` | ✓ | ✓ 当场拒绝，一条都不注入 |
+| `stop` 之后路由复原 | - | ✓ 真机 attach：attach 中 200，退出后 404 |
 | 代理路由与应用既有映射冲突 | ✓ | ✓ 明确报错，应用 handler 不受影响 |
 | `mock` + 原生 `watch` / `trace` 同会话串联 | - | ✓ `watch` 打印 `@String[mocked]`，`trace` 出现 `OgnlMockAdvice` |
 | `#traceId` / `#this.traceId` 参与 OGNL（仅带 `--trace-id` 的规则） | ✓ | ✓ traceId 被写进返回值 |
@@ -464,7 +467,7 @@ python3 tools/python-mock/demo_client_drives_mock.py      # 真实 attach：HTTP
 | `mock --trace-id` 探测 / `--list` 的 `#N` 与 `traceId=on` 标记 | ✓ | ✓ 真实 attach，输出组件探测与解析结果 |
 | `--disable` / `--enable` / `--remove` 按 id 管理整条规则 | ✓ | ✓ 真实 attach：关闭后回真实值，打开后重新命中，删除后规则消失 |
 | strict 未关闭时拒绝安装 | ✓ | ✓ 提示 `options strict false` |
-| `springboot --proxy-http`（默认 / 自定义路由） | ✓ | ✓ 真实转发到后端 |
+| `mock --serve`（默认 / 自定义路由） | ✓ | ✓ 真实转发到后端 |
 | 同一路由重复注入 | ✓ | ✓ 不报 `Ambiguous mapping`，转发仍可用 |
 | `--encrypt` AES 转发 | ✓ | ✓ 客户端解密响应 |
 | jar 合并 / 版本校验 | ✓ | ✓ 真实 `arthas-bin.zip` |

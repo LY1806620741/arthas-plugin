@@ -11,9 +11,15 @@ import com.taobao.middleware.cli.annotations.Name;
 import com.taobao.middleware.cli.annotations.Option;
 import com.taobao.middleware.cli.annotations.Summary;
 
+/**
+ * 兼容壳：HTTP 入口能力已并入 {@code mock --serve / --serve-off}。
+ * 这里保留原命令与参数，内部改走 {@link ConsoleRoutes}，因此 Spring MVC 和 WebFlux 都能用。
+ */
+@Deprecated
 @Name("springboot")
-@Summary("Spring Boot toolkit for Arthas, including HTTP proxy route injection")
-@Description("Examples:\n"
+@Summary("[deprecated] merged into `mock --serve`; kept as a compatible alias")
+@Description("Deprecated: use `mock --serve`, `mock --list`, `mock --serve-off`.\n"
+        + "Examples:\n"
         + "  springboot --proxy-http\n"
         + "  springboot --proxy-http --route /arthas/** --target-port 8563\n"
         + "  springboot --proxy-http --encrypt --encrypt-key arthas --encrypt-iv 0123456789abcdef\n"
@@ -98,8 +104,14 @@ public class SpringBootCommand extends AnnotatedCommand {
     @Override
     public void process(CommandProcess process) {
         try {
+            com.taobao.arthas.core.command.model.EchoModel notice =
+                    new com.taobao.arthas.core.command.model.EchoModel();
+            notice.setContent("springboot is deprecated and has been merged into `mock --serve`; "
+                    + "this alias still works and will be removed in a later release.");
+            process.appendResult(notice);
+
             if (listRoutes) {
-                java.util.List<String> routes = SpringHttpProxyInstaller.describeRoutes();
+                java.util.List<String> routes = ConsoleRoutes.describe();
                 if (routes.isEmpty()) {
                     process.end(0, "No injected proxy routes.");
                     return;
@@ -116,14 +128,14 @@ public class SpringBootCommand extends AnnotatedCommand {
                 return;
             }
             if (removeAll) {
-                int removed = SpringHttpProxyInstaller.removeAll();
+                int removed = ConsoleRoutes.removeAll();
                 process.end(0, removed == 0 ? "No injected proxy routes."
                         : "Removed " + removed + " proxy route(s).");
                 return;
             }
             if (remove) {
                 String pattern = SpringHttpProxyInstaller.SpringProxyConfig.normalizeRoute(routePattern);
-                int removed = SpringHttpProxyInstaller.remove(pattern);
+                int removed = ConsoleRoutes.remove(pattern);
                 process.end(0, removed == 0
                         ? "No injected proxy route for " + pattern + "."
                         : "Removed " + removed + " proxy route(s) for " + pattern + ".");
@@ -135,20 +147,20 @@ public class SpringBootCommand extends AnnotatedCommand {
             }
             SpringHttpProxyInstaller.SpringProxyConfig config = new SpringHttpProxyInstaller.SpringProxyConfig(
                     routePattern, targetHost, targetPort, encrypt, encryptKey, encryptIv);
-            SpringHttpProxyInstaller.InstallResult installResult = SpringHttpProxyInstaller.install(config,
+            ConsoleRoutes.Outcome outcome = ConsoleRoutes.install(config,
                     process.session() == null ? null : process.session().getInstrumentation());
-            if (installResult.getInstalled() <= 0) {
-                if (!installResult.getConflicts().isEmpty()) {
-                    process.end(-1, String.join(" ", installResult.getConflicts()));
+            if (outcome.getInstalled() <= 0) {
+                if (outcome.hasConflicts()) {
+                    process.end(-1, String.join(" ", outcome.getConflicts()));
                     return;
                 }
-                process.end(-1, "No Spring Boot controllers found in current JVM.");
+                process.end(-1, "No Spring MVC / WebFlux application found in current JVM.");
                 return;
             }
             String message = "Route injected successfully: " + config.getRoutePattern() + " -> "
                     + config.getTargetHost() + ":" + config.getTargetPort();
-            if (!installResult.getConflicts().isEmpty()) {
-                message = message + " (" + String.join(" ", installResult.getConflicts()) + ")";
+            if (outcome.hasConflicts()) {
+                message = message + " (" + String.join(" ", outcome.getConflicts()) + ")";
             }
             process.appendResult(EnhancerModelFactory.create(new EnhancerAffect(), true, message));
             process.end(0, message);

@@ -54,6 +54,14 @@
                 replace="\1${line.separator}        commandClassList.add(MockCommand.class);${line.separator}        commandClassList.add(SpringBootCommand.class);"
                 byline="true"/>
 
+        <echo message="restore console routes when arthas shuts down"/>
+
+        <replaceregexp
+                file="${patched.src.dir}/com/taobao/arthas/core/command/basic1000/StopCommand.java"
+                match="(arthasBootstrap\.destroy\(\);)"
+                replace="io.github.ly1806620741.arthas.plugin.ConsoleRoutes.removeAllQuietly();${line.separator}            \1"
+                byline="true"/>
+
         <echo message="add plugin info"/>
 
         <replaceregexp

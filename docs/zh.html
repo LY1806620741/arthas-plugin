@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>arthas-plugin — 给 Arthas 4.1.7 加 mock / springboot</title>
+<title>arthas-plugin — 给 Arthas 4.1.7 加 mock / 端口复用控制台</title>
 <meta name="description" content="Arthas 4.1.7 增强包：运行中 mock 方法、按 traceId 分流、把 Arthas 控制台通过 Spring MVC 端口代理出来。">
 <style>
   :root{
@@ -53,7 +53,7 @@
     <nav>
       <a href="#mock">mock</a>
       <a href="#trace">--when + #traceId</a>
-      <a href="#springboot">springboot</a>
+      <a href="#springboot">mock --serve</a>
       <a href="#chain">串联</a>
       <a href="#client">py 客户端</a>
       <a href="index.html">English</a>
@@ -68,7 +68,7 @@
     <p class="tag">
       给 <a href="https://github.com/alibaba/arthas">Arthas</a> 4.1.7 加两个命令的<strong>增强包</strong>：
       <code>mock</code>（改返回值 / 抛异常 / 改入参，支持按 traceId 分流，表达式里用 <code>#traceId</code>，按条开启）、
-      <code>springboot</code>（把 Arthas 控制台从应用自己的端口代理出来，也能干净撤销）。
+      <code>mock --serve</code>（把 Arthas 控制台从应用自己的端口代理出来，也能干净撤销）。
     </p>
     <div class="badges">
       <a href="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml"><img alt="build" src="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml/badge.svg"></a>
@@ -85,7 +85,7 @@
     <div class="card"><h4>mock</h4><p>运行中改返回值、抛异常、改入参。不重启、不发版、不改代码。</p></div>
     <div class="card"><h4>mock --when</h4><p>按 traceId 或任意 OGNL 条件分流；同一方法可挂多条规则，第一个命中的生效，都不命中就跑真实逻辑。</p></div>
     <div class="card"><h4>#traceId</h4><p>从 MDC / OpenTelemetry / SkyWalking 里找出当前 traceId。默认关闭、零开销：哪条规则要它就加 <code>--trace-id</code>；<code>mock --trace-id</code> 只探测不改状态。</p></div>
-    <div class="card"><h4>springboot</h4><p>往应用注入 <code>/arthas/**</code>；可列出、可撤销，冲突时拒绝注册而不是覆盖你的映射。</p></div>
+    <div class="card"><h4>mock --serve</h4><p>往 Spring MVC / WebFlux 应用注入 <code>/arthas/**</code>；可列出、可撤销，Arthas 退出自动复原，冲突时拒绝注册而不是覆盖你的映射。</p></div>
   </section>
 
   <h2 id="quickstart">快速上手</h2>
@@ -93,7 +93,7 @@
 unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
 
 <span class="o"># 2. 增强 arthas-core.jar（原文件备份为 arthas-core.jar.bak）</span>
-java -jar /path/to/arthas-plugin-0.0.7.jar
+java -jar /path/to/arthas-plugin-0.1.0.jar
 
 <span class="o"># 3. 照常 attach，然后关掉 strict（OGNL mock 需要）</span>
 ./as.sh
@@ -142,17 +142,17 @@ resolved      : &lt;none&gt;
   </div>
 
   <h2 id="springboot">演示三：把控制台代理出来，再干净撤掉</h2>
-  <pre><span class="p">[arthas@2371]$</span> springboot --proxy-http --route /arthas/demo/** --target-port 8563
+  <pre><span class="p">[arthas@2371]$</span> mock --serve --serve-route /arthas/demo/**
 <span class="c">Route injected successfully: /arthas/demo/** -&gt; 127.0.0.1:8563</span>
 
-<span class="p">[arthas@2371]$</span> springboot --list
-<span class="c">Injected proxy routes:</span>
+<span class="p">[arthas@2371]$</span> mock --list
+<span class="c">Proxy routes:</span>
   /arthas/demo/** -&gt; 127.0.0.1:8563 (plain)
 
 <span class="c">Total: 1</span>
 
-<span class="p">[arthas@2371]$</span> springboot --remove --route /arthas/demo/**
-<span class="c">Removed 1 proxy route(s) for /arthas/demo/**.</span></pre>
+<span class="p">[arthas@2371]$</span> mock --serve-off
+<span class="c">Removed 1 console route(s).</span></pre>
   <table>
     <tr><th>情况</th><th>行为</th></tr>
     <tr><td>同一路由重复注入</td><td>先反注册旧映射 → 不会出现 <code>Ambiguous mapping</code></td></tr>
@@ -232,11 +232,11 @@ ALL CHECKS PASSED</pre>
     <tr><td><code>-b</code> / <code>-a</code> / <code>-e</code> / <code>-j</code></td><td>✓ 响应变化或 500</td></tr>
     <tr><td><code>--when</code> 按 traceId 分流</td><td>✓ VIP / EMPTY / 原始值</td></tr>
     <tr><td><code>mock --trace-id</code></td><td>✓ 打印适配器与解析结果</td></tr>
-    <tr><td><code>springboot --proxy-http</code> + AES</td><td>✓ 真实转发与解密</td></tr>
-    <tr><td><code>springboot --list</code> / <code>--remove</code></td><td>✓ 撤销后 404</td></tr>
+    <tr><td><code>mock --serve</code> + AES</td><td>✓ 真实转发与解密</td></tr>
+    <tr><td><code>mock --list</code> / <code>--remove</code></td><td>✓ 撤销后 404</td></tr>
     <tr><td>与应用既有映射冲突</td><td>✓ 拒绝注册，应用 handler 正常</td></tr>
     <tr><td>mock + <code>watch</code> + <code>trace</code> 串联</td><td>✓ 看到 mock 值与 advice</td></tr>
-    <tr><td><code>springboot</code> 注入 → Python mock 派发</td><td>✓ 按 traceId 切 case，<code>--remove</code> 后 404</td></tr>
+    <tr><td><code>mock --serve</code> 注入 → Python mock 派发</td><td>✓ 按 traceId 切 case，<code>--remove</code> 后 404</td></tr>
   </table>
 
   <h2 id="run-demo">本地跑演示应用</h2>

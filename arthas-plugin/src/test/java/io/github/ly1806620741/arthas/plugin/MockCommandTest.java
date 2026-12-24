@@ -33,13 +33,7 @@ public class MockCommandTest {
 
         {
             // 测试前工作 重定位spyjar
-            CodeSource codeSource = ArthasBootstrap.class.getProtectionDomain().getCodeSource();
-            if (codeSource != null) {
-                File arthasCoreJarFile = new File(codeSource.getLocation().toURI().getSchemeSpecificPart());
-                File spyJar = new File(arthasCoreJarFile.getAbsolutePath().replaceAll("arthas-core", "arthas-spy"));
-                Assertions.assertTrue(spyJar.exists());
-                instrumentation.appendToBootstrapClassLoaderSearch(new JarFile(spyJar));
-            }
+        appendSpyJar(instrumentation);
         }
 
         {
@@ -136,13 +130,7 @@ public class MockCommandTest {
         Instrumentation instrumentation = ByteBuddyAgent.install();
 
         {
-            CodeSource codeSource = ArthasBootstrap.class.getProtectionDomain().getCodeSource();
-            if (codeSource != null) {
-                File arthasCoreJarFile = new File(codeSource.getLocation().toURI().getSchemeSpecificPart());
-                File spyJar = new File(arthasCoreJarFile.getAbsolutePath().replaceAll("arthas-core", "arthas-spy"));
-                Assertions.assertTrue(spyJar.exists());
-                instrumentation.appendToBootstrapClassLoaderSearch(new JarFile(spyJar));
-            }
+        appendSpyJar(instrumentation);
         }
 
         {
@@ -173,13 +161,7 @@ public class MockCommandTest {
         Instrumentation instrumentation = ByteBuddyAgent.install();
 
         {
-            CodeSource codeSource = ArthasBootstrap.class.getProtectionDomain().getCodeSource();
-            if (codeSource != null) {
-                File arthasCoreJarFile = new File(codeSource.getLocation().toURI().getSchemeSpecificPart());
-                File spyJar = new File(arthasCoreJarFile.getAbsolutePath().replaceAll("arthas-core", "arthas-spy"));
-                Assertions.assertTrue(spyJar.exists());
-                instrumentation.appendToBootstrapClassLoaderSearch(new JarFile(spyJar));
-            }
+        appendSpyJar(instrumentation);
         }
 
         {
@@ -658,16 +640,33 @@ public class MockCommandTest {
         return mockCommand;
     }
 
+    private static void appendSpyJar(Instrumentation instrumentation) throws Exception {
+        File arthasCoreJar = locateArthasCoreJar();
+        File spyJar = new File(arthasCoreJar.getAbsolutePath().replaceAll("arthas-core", "arthas-spy"));
+        Assertions.assertTrue(spyJar.exists(), () -> "未找到 arthas-spy: " + spyJar);
+        instrumentation.appendToBootstrapClassLoaderSearch(new JarFile(spyJar));
+    }
+
+    private static File locateArthasCoreJar() {
+        String classpath = System.getProperty("java.class.path", "");
+        for (String entry : classpath.split(File.pathSeparator)) {
+            String name = new File(entry).getName();
+            if (name.startsWith("arthas-core-") && name.endsWith(".jar")) {
+                return new File(entry);
+            }
+        }
+        throw new IllegalStateException("classpath 中未找到 arthas-core jar: " + classpath);
+    }
+
     private Instrumentation installInstrumentation() throws Throwable {
         Instrumentation instrumentation = ByteBuddyAgent.install();
 
-        CodeSource codeSource = ArthasBootstrap.class.getProtectionDomain().getCodeSource();
-        if (codeSource != null) {
-            File arthasCoreJarFile = new File(codeSource.getLocation().toURI().getSchemeSpecificPart());
-            File spyJar = new File(arthasCoreJarFile.getAbsolutePath().replaceAll("arthas-core", "arthas-spy"));
-            Assertions.assertTrue(spyJar.exists());
-            instrumentation.appendToBootstrapClassLoaderSearch(new JarFile(spyJar));
-        }
+        // 注意：增强后的 ArthasBootstrap 由本模块 target/classes 提供，它的 CodeSource 是目录而不是 jar，
+        // 所以这里从 classpath 里找真正的 arthas-core jar，再去定位配套的 arthas-spy。
+        File arthasCoreJarFile = locateArthasCoreJar();
+        File spyJar = new File(arthasCoreJarFile.getAbsolutePath().replaceAll("arthas-core", "arthas-spy"));
+        Assertions.assertTrue(spyJar.exists(), () -> "未找到 arthas-spy: " + spyJar);
+        instrumentation.appendToBootstrapClassLoaderSearch(new JarFile(spyJar));
 
         ArthasBootstrap.getInstance(instrumentation, "ip=127.0.0.1");
         GlobalOptions.strict = false;

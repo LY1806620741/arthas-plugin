@@ -173,6 +173,9 @@ jobs:
           test "$actual" = "${{ needs.build.outputs.jar_sha256 }}"
           ls -l arthas-plugin/target/arthas-plugin-*.jar
 
+      - name: Build the WebFlux demo app (real reactive target for the IT)
+        run: mvn -B -ntp -DskipTests -f demo/webflux-demo/pom.xml package
+
       - name: Compile integration test sources
         run: mvn -B -ntp -Drevision="${{ needs.build.outputs.maven_revision }}" -pl arthas-plugin test-compile
 
@@ -201,7 +204,7 @@ jobs:
               for case in suite.findall('testcase'):
                   print(f"  {case.get('classname')}#{case.get('name')} ({case.get('time')}s)")
 
-          expected_min = 16
+          expected_min = 19
           print(f"\n集成测试汇总: tests={total} failures={failures} errors={errors} skipped={skipped} (要求 >= {expected_min})")
           if total < expected_min or failures or errors or skipped:
               print('::error::集成测试数量不足或存在失败/跳过，制品未通过真实回归')
@@ -218,7 +221,7 @@ jobs:
           retention-days: 14
 
   # 当 JVM 无法增强（sandbox / attach 不可用）时的兜底链路：
-  # 用 python mock 站在 HTTP 边界上，靠 springboot --proxy-http 注入路由，验证按 traceId 切 case 与干净撤离。
+  # 用 python mock 站在 HTTP 边界上，靠 mock --serve 把控制台接到应用端口，验证按 traceId 切 case 与干净撤离。
   python-mock:
     needs: build
     runs-on: ubuntu-latest

@@ -131,7 +131,7 @@ class ArthasBootIntegrationIT {
     }
 
     @Test
-    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 springboot --proxy-http 可注入转发路由")
+    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 mock --serve 可注入转发路由")
     void artifactRegressionShouldInjectSpringBootProxyRoute() throws Exception {
         PreparedArtifact artifact = prepareEnhancedArtifact("arthas-springboot-proxy-regression-");
         Path tempDir = artifact.tempDir;
@@ -155,8 +155,8 @@ class ArthasBootIntegrationIT {
 
             int telnetPort = findFreePort();
             String routePattern = "/arthas/plain/**";
-            String springbootCommand = "help springboot;springboot --proxy-http --route " + routePattern
-                    + " --target-host 127.0.0.1 --target-port " + backendPort;
+            String springbootCommand = "help mock;mock --serve --serve-route " + routePattern
+                    + " --serve-target 127.0.0.1:" + backendPort;
             ProcessResult attachResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, springbootCommand, tempDir.resolve("springboot-attach.log"), Duration.ofSeconds(90));
 
@@ -164,9 +164,9 @@ class ArthasBootIntegrationIT {
                     () -> "arthas-boot 附着/执行 springboot 命令失败，输出:\n" + attachResult.output);
             Assertions.assertFalse(attachResult.output.contains("command not found"),
                     () -> "springboot 命令未生效，输出:\n" + attachResult.output);
-            Assertions.assertTrue(attachResult.output.contains("help springboot")
-                            && attachResult.output.contains("Route injected successfully: " + routePattern + " -> 127.0.0.1:" + backendPort),
-                    () -> "附着输出中未发现 springboot 命令执行成功痕迹:\n" + attachResult.output);
+            Assertions.assertTrue(attachResult.output.contains("Console route ready: " + routePattern
+                            + " -> 127.0.0.1:" + backendPort + " (spring-mvc, plain)"),
+                    () -> "附着输出中未发现 mock --serve 注入成功痕迹:\n" + attachResult.output);
 
             String proxiedOutput = waitForHttpText(
                     new URL("http://127.0.0.1:" + appPort + "/arthas/plain/api/test?foo=bar"),
@@ -182,8 +182,8 @@ class ArthasBootIntegrationIT {
                     () -> "重复注入路由失败，输出:\n" + reinjectResult.output);
             Assertions.assertFalse(reinjectResult.output.contains("Ambiguous mapping"),
                     () -> "重复注入路由出现 Ambiguous mapping:\n" + reinjectResult.output);
-            Assertions.assertTrue(reinjectResult.output.contains("Route injected successfully: " + routePattern),
-                    () -> "重复注入路由未成功，输出:\n" + reinjectResult.output);
+            Assertions.assertTrue(reinjectResult.output.contains("Console route already served: " + routePattern),
+                    () -> "重复注入路由未按幂等处理，输出:\n" + reinjectResult.output);
 
             String reproxiedOutput = waitForHttpText(
                     new URL("http://127.0.0.1:" + appPort + "/arthas/plain/api/test?foo=bar"),
@@ -606,7 +606,7 @@ class ArthasBootIntegrationIT {
     }
 
     @Test
-    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 springboot --encrypt 默认路由可按 AES 加解密转发")
+    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 mock --serve --encrypt 默认路由可按 AES 加解密转发")
     void artifactRegressionShouldProxyWithEncryptionOnDefaultRoute() throws Exception {
         PreparedArtifact artifact = prepareEnhancedArtifact("arthas-springboot-encrypt-regression-");
         Path tempDir = artifact.tempDir;
@@ -625,8 +625,8 @@ class ArthasBootIntegrationIT {
             ensureProcessAlive(springBootProcess, springBootLog);
 
             int telnetPort = findFreePort();
-            String springbootCommand = "springboot --proxy-http --target-port " + backendPort
-                    + " --encrypt --encrypt-key arthas --encrypt-iv 0123456789abcdef";
+            String springbootCommand = "mock --serve --serve-target 127.0.0.1:" + backendPort
+                    + " --encrypt --encrypt-secret arthas:0123456789abcdef";
             ProcessResult attachResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, springbootCommand,
                     tempDir.resolve("springboot-encrypt-attach.log"), Duration.ofSeconds(90));
@@ -634,7 +634,8 @@ class ArthasBootIntegrationIT {
             Assertions.assertEquals(0, attachResult.exitCode,
                     () -> "arthas-boot 附着/执行 springboot 加密代理失败，输出:\n" + attachResult.output);
             Assertions.assertTrue(attachResult.output.contains(
-                            "Route injected successfully: /arthas/** -> 127.0.0.1:" + backendPort),
+                            "Console route ready: /arthas/** -> 127.0.0.1:" + backendPort
+                                    + " (spring-mvc, AES/CBC/PKCS5Padding)"),
                     () -> "默认路由未注入成功:\n" + attachResult.output);
 
             String decrypted = waitForEncryptedProxyText(
@@ -923,7 +924,7 @@ class ArthasBootIntegrationIT {
             java.util.regex.Pattern.compile("#(\\d+)\\s+\\S+#");
 
     @Test
-    @DisplayName("springboot 路由可列出、可撤销，与既有请求映射冲突时明确报错且不覆盖应用映射")
+    @DisplayName("mock --serve 路由可列出、可撤销，与既有请求映射冲突时明确报错且不覆盖应用映射")
     void artifactRegressionShouldListRemoveAndRejectConflictingProxyRoute() throws Exception {
         PreparedArtifact artifact = prepareEnhancedArtifact("arthas-springboot-route-lifecycle-");
         Path tempDir = artifact.tempDir;
@@ -944,17 +945,17 @@ class ArthasBootIntegrationIT {
             int telnetPort = findFreePort();
             String routePattern = "/arthas/lifecycle/**";
             URL routedUrl = new URL("http://127.0.0.1:" + appPort + "/arthas/lifecycle/api/lifecycle");
-            String installCommand = "springboot --proxy-http --route " + routePattern
-                    + " --target-host 127.0.0.1 --target-port " + backendPort + ";springboot --list";
+            String installCommand = "mock --serve --serve-route " + routePattern
+                    + " --serve-target 127.0.0.1:" + backendPort + ";mock --list";
             ProcessResult installResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, installCommand,
                     tempDir.resolve("route-lifecycle-install.log"), Duration.ofSeconds(90));
             Assertions.assertEquals(0, installResult.exitCode,
                     () -> "注入或列出路由失败，输出:\n" + installResult.output);
-            Assertions.assertTrue(installResult.output.contains("Route injected successfully: " + routePattern),
+            Assertions.assertTrue(installResult.output.contains("Console route ready: " + routePattern),
                     () -> "未看到注入成功提示:\n" + installResult.output);
             Assertions.assertTrue(
-                    installResult.output.contains(routePattern + " -> 127.0.0.1:" + backendPort + " (plain)"),
+                    installResult.output.contains(routePattern + " -> 127.0.0.1:" + backendPort + " (spring-mvc, plain)"),
                     () -> "--list 未列出注入的路由:\n" + installResult.output);
             Assertions.assertTrue(waitForHttpText(routedUrl, "GET /api/lifecycle", Duration.ofSeconds(20))
                             .contains("GET /api/lifecycle"),
@@ -962,7 +963,7 @@ class ArthasBootIntegrationIT {
 
             ProcessResult conflictResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid,
-                    "springboot --proxy-http --route /conflict/** --target-port " + backendPort,
+                    "mock --serve --serve-route /conflict/** --serve-target 127.0.0.1:" + backendPort,
                     tempDir.resolve("route-lifecycle-conflict.log"), Duration.ofSeconds(90));
             Assertions.assertFalse(conflictResult.output.contains("command not found"),
                     () -> "springboot 命令未生效:\n" + conflictResult.output);
@@ -975,24 +976,23 @@ class ArthasBootIntegrationIT {
 
             ProcessResult removeResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid,
-                    "springboot --remove --route " + routePattern,
+                    "mock --serve-off",
                     tempDir.resolve("route-lifecycle-remove.log"), Duration.ofSeconds(90));
-            Assertions.assertTrue(removeResult.output.contains("Removed 1 proxy route(s) for " + routePattern),
+            Assertions.assertTrue(removeResult.output.contains("Removed 1 console route(s)."),
                     () -> "撤销路由失败:\n" + removeResult.output);
             Assertions.assertEquals(404, waitForHttpStatus(routedUrl, 404, Duration.ofSeconds(20)),
                     "撤销后该路径不应再被转发");
 
             ProcessResult listAfterRemove = runArthasBootCommand(
-                    tempDir, telnetPort, targetPid, "springboot --list",
+                    tempDir, telnetPort, targetPid, "mock --list",
                     tempDir.resolve("route-lifecycle-list2.log"), Duration.ofSeconds(90));
             Assertions.assertFalse(listAfterRemove.output.contains(routePattern),
                     () -> "撤销后 --list 仍在列出该路由:\n" + listAfterRemove.output);
 
             ProcessResult removeAllResult = runArthasBootCommand(
-                    tempDir, telnetPort, targetPid, "springboot --remove-all",
+                    tempDir, telnetPort, targetPid, "mock --serve-off",
                     tempDir.resolve("route-lifecycle-remove-all.log"), Duration.ofSeconds(90));
-            Assertions.assertTrue(removeAllResult.output.contains("Removed")
-                            || removeAllResult.output.contains("No injected proxy routes."),
+            Assertions.assertTrue(removeAllResult.output.contains("No console route to remove."),
                     () -> "--remove-all 输出不符合预期:\n" + removeAllResult.output);
 
             ProcessResult stopResult = runArthasBootCommand(
@@ -1124,6 +1124,290 @@ class ArthasBootIntegrationIT {
         }
         return lastStatus;
     }
+
+    @Test
+    @DisplayName("mock --serve 在 Spring MVC 应用上把 Arthas HTTP 控制台挂到应用端口，并能撤销与退出复原")
+    void mockServeShouldExposeConsoleOnMvcApp() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-serve-mvc-");
+        Path tempDir = artifact.tempDir;
+        Process appProcess = null;
+        try {
+            int appPort = findFreePort();
+            int httpPort = findFreePort();
+            int telnetPort = findFreePort();
+            Path appLog = tempDir.resolve("mvc-app.log");
+            appProcess = launchSpringBootProxyTargetApp(artifact.moduleDir, appLog, appPort);
+            String targetPid = processId(appProcess);
+            waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/sample"), "sample", Duration.ofSeconds(40));
+
+            String route = "/arthas/serve/**";
+            ProcessResult serveResult = runArthasBootCommandWithHttp(tempDir, telnetPort, httpPort, targetPid,
+                    "mock --serve --serve-route " + route, tempDir.resolve("serve-mvc.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, serveResult.exitCode,
+                    () -> "mock --serve 执行失败:\n" + serveResult.output + "\n--- app log ---\n" + tail(appLog));
+            Assertions.assertTrue(serveResult.output.contains("Console route ready: " + route + " -> 127.0.0.1:" + httpPort),
+                    () -> "未看到入口注入成功文案:\n" + serveResult.output);
+            Assertions.assertTrue(serveResult.output.contains("(spring-mvc, plain)"),
+                    () -> "未标注 spring-mvc 栈:\n" + serveResult.output);
+
+            String execResponse = postConsoleCommand(new URL("http://127.0.0.1:" + appPort + "/arthas/serve/api"),
+                    "version", Duration.ofSeconds(20));
+            Assertions.assertTrue(execResponse.contains("SUCCEEDED") && execResponse.contains("\"version\":"),
+                    () -> "通过应用端口下发命令失败:\n" + execResponse);
+
+            ProcessResult listResult = runArthasBootCommandWithHttp(tempDir, telnetPort, httpPort, targetPid,
+                    "mock --list", tempDir.resolve("serve-mvc-list.log"), Duration.ofSeconds(90));
+            Assertions.assertTrue(listResult.output.contains("Proxy routes:")
+                            && listResult.output.contains(route + " -> 127.0.0.1:" + httpPort + " (spring-mvc, plain)"),
+                    () -> "mock --list 未列出入口:\n" + listResult.output);
+
+            ProcessResult conflictResult = runArthasBootCommandWithHttp(tempDir, telnetPort, httpPort, targetPid,
+                    "mock --serve --serve-route /sample/**", tempDir.resolve("serve-mvc-conflict.log"),
+                    Duration.ofSeconds(90));
+            Assertions.assertTrue(conflictResult.output.contains("conflicts with an existing Spring MVC mapping"),
+                    () -> "与应用已有映射冲突时未拒绝:\n" + conflictResult.output);
+
+            String baseUrl = "http://127.0.0.1:" + appPort + route.replace("/**", "") + "/api";
+
+            ProcessResult offResult = runArthasBootCommandWithHttp(tempDir, telnetPort, httpPort, targetPid,
+                    "mock --serve-off", tempDir.resolve("serve-mvc-off.log"), Duration.ofSeconds(90));
+            Assertions.assertTrue(offResult.output.contains("Removed 1 console route(s)."),
+                    () -> "--serve-off 未全量撤销:\n" + offResult.output);
+            Assertions.assertEquals(404, httpStatus(new URL(baseUrl)), "撤销后应用端口不应再暴露控制台");
+
+            // 撤销后能再开回来（同一路径），且 Arthas 退出时路由被摘掉
+            ProcessResult reopenResult = runArthasBootCommandWithHttp(tempDir, telnetPort, httpPort, targetPid,
+                    "mock --serve --serve-route " + route, tempDir.resolve("serve-mvc-again.log"),
+                    Duration.ofSeconds(90));
+            Assertions.assertTrue(reopenResult.output.contains("Console route ready: " + route),
+                    () -> "撤销后重新开入口失败:\n" + reopenResult.output);
+            Assertions.assertEquals(200, waitForStatus(new URL(baseUrl), 10), "撤销后重新开入口后应可访问");
+
+            ProcessResult stopResult = runArthasBootCommandWithHttp(tempDir, telnetPort, httpPort, targetPid,
+                    "stop", tempDir.resolve("serve-mvc-stop.log"), Duration.ofSeconds(60));
+            Assertions.assertEquals(0, stopResult.exitCode, () -> "stop 失败:\n" + stopResult.output);
+                        Assertions.assertEquals(404, httpStatus(new URL(baseUrl)), "Arthas 退出后应用端口上不应残留路由");
+        } finally {
+            destroyProcess(appProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
+    @Test
+    @DisplayName("mock --serve 在 WebFlux 应用上同样可用，并标注 webflux 栈")
+    void mockServeShouldExposeConsoleOnWebFluxApp() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-serve-webflux-");
+        Path tempDir = artifact.tempDir;
+        Process appProcess = null;
+        try {
+            int appPort = findFreePort();
+            int httpPort = findFreePort();
+            int telnetPort = findFreePort();
+            Path appLog = tempDir.resolve("webflux-app.log");
+            appProcess = launchWebFluxDemo(artifact.moduleDir, appLog, appPort);
+            String targetPid = processId(appProcess);
+            waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/wf/hello"), "wf-hello", Duration.ofSeconds(40));
+
+            String route = "/wf-arthas/**";
+            ProcessResult serveResult = runArthasBootCommandWithHttp(tempDir, telnetPort, httpPort, targetPid,
+                    "mock --serve --serve-route " + route, tempDir.resolve("serve-wf.log"), Duration.ofSeconds(90));
+            Assertions.assertTrue(serveResult.output.contains("Console route ready: " + route + " -> 127.0.0.1:" + httpPort),
+                    () -> "WebFlux 上未看到入口注入成功文案:\n" + serveResult.output);
+            Assertions.assertTrue(serveResult.output.contains("(webflux, plain)"),
+                    () -> "未标注 webflux 栈:\n" + serveResult.output);
+
+            String execResponse = postConsoleCommand(new URL("http://127.0.0.1:" + appPort + "/wf-arthas/api"),
+                    "version", Duration.ofSeconds(20));
+            Assertions.assertTrue(execResponse.contains("SUCCEEDED") && execResponse.contains("\"version\":"),
+                    () -> "WebFlux 应用端口下发命令失败:\n" + execResponse);
+
+            // 应用原有 handler 必须不受影响
+            String hello = waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/wf/hello"), "wf-hello",
+                    Duration.ofSeconds(10));
+            Assertions.assertTrue(hello.contains("wf-hello"), hello);
+
+            ProcessResult conflictResult = runArthasBootCommandWithHttp(tempDir, telnetPort, httpPort, targetPid,
+                    "mock --serve --serve-route /wf/**", tempDir.resolve("serve-wf-conflict.log"),
+                    Duration.ofSeconds(90));
+            Assertions.assertTrue(conflictResult.output.contains("conflicts with an existing WebFlux mapping"),
+                    () -> "WebFlux 冲突未拒绝:\n" + conflictResult.output);
+
+            ProcessResult offResult = runArthasBootCommandWithHttp(tempDir, telnetPort, httpPort, targetPid,
+                    "mock --serve-off", tempDir.resolve("serve-wf-off.log"), Duration.ofSeconds(90));
+            Assertions.assertTrue(offResult.output.contains("Removed 1 console route(s)."),
+                    () -> "--serve-off 未全量撤销:\n" + offResult.output);
+            Assertions.assertEquals(404, httpStatus(new URL("http://127.0.0.1:" + appPort + route + "api")),
+                    "撤销后 WebFlux 应用端口不应再暴露控制台");
+        } finally {
+            destroyProcess(appProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
+    @Test
+    @DisplayName("Arthas 控制台没开时 mock --serve 直接报错，不注入必然失败的入口")
+    void mockServeShouldFailFastWhenConsoleIsOff() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-serve-nohttp-");
+        Path tempDir = artifact.tempDir;
+        Process appProcess = null;
+        try {
+            int appPort = findFreePort();
+            Path appLog = tempDir.resolve("nohttp-app.log");
+            appProcess = launchSpringBootProxyTargetApp(artifact.moduleDir, appLog, appPort);
+            String targetPid = processId(appProcess);
+            waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/sample"), "sample", Duration.ofSeconds(40));
+
+            int telnetPort = findFreePort();
+            ProcessResult serveResult = runArthasBootCommand(tempDir, telnetPort, targetPid,
+                    "mock --serve", tempDir.resolve("serve-nohttp.log"), Duration.ofSeconds(90));
+
+            Assertions.assertTrue(serveResult.output.contains("Arthas HTTP console is off"),
+                    () -> "控制台未开时未给出明确报错:\n" + serveResult.output);
+            Assertions.assertEquals(404, httpStatus(new URL("http://127.0.0.1:" + appPort + "/arthas/api")),
+                    "报错时不应注入路由");
+        } finally {
+            destroyProcess(appProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
+    /**
+     * 带 HTTP 控制台的附着：mock --serve 需要自动探测端口。
+     *
+     * <p>开启 HTTP 控制台后 arthas 的 telnet 端口起得比 {@code --http-port -1} 慢一点，
+     * 第一次 attach 时客户端可能抢跑，所以遇到 "Connection refused" 重试。</p>
+     */
+    private static ProcessResult runArthasBootCommandWithHttp(Path arthasHome,
+            int telnetPort,
+            int httpPort,
+            String targetPid,
+            String arthasCommand,
+            Path outputFile,
+            Duration timeout) throws Exception {
+        ProcessResult result = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            result = runProcess(
+                    command(javaExecutable(), "-jar", arthasHome.resolve("arthas-boot.jar").toString(),
+                            "--target-ip", "127.0.0.1",
+                            "--telnet-port", Integer.toString(telnetPort),
+                            "--http-port", Integer.toString(httpPort),
+                            "-c", arthasCommand,
+                            targetPid),
+                    arthasHome,
+                    outputFile,
+                    timeout);
+            if (!result.output.contains("Connection refused")) {
+                return result;
+            }
+            Thread.sleep(2000);
+        }
+        return result;
+    }
+
+    /**
+     * 启动 demo/webflux-demo（独立的 WebFlux 应用）。必须用独立 jar：
+     * 插件自己的测试 classpath 是 servlet 栈，混进 reactive 依赖会改变目标应用形态。
+     */
+    private static Process launchWebFluxDemo(Path moduleDir, Path logFile, int appPort) throws Exception {
+        Path demoJar = moduleDir.getParent().resolve("demo/webflux-demo/target/webflux-demo-0.0.1.jar");
+        if (!Files.isRegularFile(demoJar)) {
+            ProcessResult buildResult = runProcess(
+                    command("mvn", "-q", "-f", "demo/webflux-demo/pom.xml", "package", "-DskipTests"),
+                    moduleDir.getParent(), moduleDir.resolve("target").resolve("build-webflux-demo.log"),
+                    Duration.ofMinutes(5));
+            Assertions.assertEquals(0, buildResult.exitCode,
+                    () -> "构建 demo/webflux-demo 失败:\n" + buildResult.output);
+        }
+        Assertions.assertTrue(Files.isRegularFile(demoJar), () -> "未找到 WebFlux demo 制品: " + demoJar);
+        ProcessBuilder builder = new ProcessBuilder(
+                command(javaExecutable(), "-jar", demoJar.toString(), "--server.port=" + appPort));
+        builder.directory(moduleDir.toFile());
+        builder.redirectErrorStream(true);
+        builder.redirectOutput(logFile.toFile());
+        return builder.start();
+    }
+
+    /** 通过应用端口上的入口下发一条 Arthas 命令，返回原始响应体。 */
+    private static String postConsoleCommand(URL url, String command, Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        String lastResponse = "";
+        Exception lastError = null;
+        while (System.nanoTime() < deadline) {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setConnectTimeout(3000);
+                connection.setReadTimeout(5000);
+                connection.setRequestMethod("POST");
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json");
+                byte[] payload = ("{\"action\":\"exec\",\"command\":\"" + command + "\"}")
+                        .getBytes(StandardCharsets.UTF_8);
+                try (java.io.OutputStream out = connection.getOutputStream()) {
+                    out.write(payload);
+                }
+                int status = connection.getResponseCode();
+                InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+                lastResponse = stream == null ? "" : new String(readAllBytes(stream), StandardCharsets.UTF_8);
+                if (status == 200) {
+                    return lastResponse;
+                }
+            } catch (Exception e) {
+                lastError = e;
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                }
+            }
+            Thread.sleep(300);
+        }
+        throw new IllegalStateException("通过应用端口下发命令超时: " + url + "\n最后响应:\n" + lastResponse, lastError);
+    }
+
+    private static String tail(Path logFile) {
+        try {
+            java.util.List<String> lines = Files.readAllLines(logFile, StandardCharsets.UTF_8);
+            int from = Math.max(0, lines.size() - 80);
+            return String.join("\n", lines.subList(from, lines.size()));
+        } catch (Exception e) {
+            return "<no log: " + e + ">";
+        }
+    }
+
+    private static int waitForStatus(URL url, int attempts) throws Exception {
+        int status = -1;
+        for (int i = 0; i < attempts; i++) {
+            status = httpStatus(url);
+            if (status == 200) {
+                return status;
+            }
+            Thread.sleep(500);
+        }
+        return status;
+    }
+
+    private static int httpStatus(URL url) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setConnectTimeout(2000);
+            connection.setReadTimeout(2000);
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json");
+            try (java.io.OutputStream out = connection.getOutputStream()) {
+                out.write("{\"action\":\"exec\",\"command\":\"version\"}".getBytes(StandardCharsets.UTF_8));
+            }
+            return connection.getResponseCode();
+        } catch (Exception e) {
+            return -1;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
 
     private static PreparedArtifact prepareEnhancedArtifact(String tempDirPrefix) throws Exception {
         Path moduleDir = moduleDir();

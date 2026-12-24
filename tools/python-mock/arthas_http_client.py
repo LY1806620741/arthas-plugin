@@ -3,7 +3,7 @@
 
 Why HTTP instead of telnet
 --------------------------
-``springboot --proxy-http --route /arthas/**`` turns the app's own port into a
+``mock --serve --serve-route /arthas/**`` turns the app's own port into a
 door to Arthas's HTTP console, so a test client needs nothing but ``urllib``:
 no telnet, no expect-style scripting, no extra port opened for test tooling.
 With ``--encrypt`` the same door speaks AES, and this client handles it.
@@ -191,11 +191,21 @@ class ArthasHttpClient(object):
         return self.exec(command)
 
     def list_mocks(self):
-        """Rule lines of ``mock --list``; an empty list means no rule is active."""
+        """Rule lines of ``mock --list``; an empty list means no rule is active.
+
+        ``mock --list`` may also append a ``Proxy routes:`` block (console routes opened by
+        ``mock --serve``); those lines are not rules and are filtered out here.
+        """
         result = self.exec("mock --list")
         lines = result.text.splitlines()
         if lines and lines[0].startswith("Active mocks:"):
-            return [line for line in lines[1:] if line.strip()]
+            rules = []
+            for line in lines[1:]:
+                if line.startswith("Proxy routes:") or ("->" in line and "  " == line[:2]):
+                    break
+                if line.strip():
+                    rules.append(line)
+            return rules
         return []
 
     _RULE_ID = re.compile(r"^#(\d+)\s+(.+?)#([^\s\[]+)(?:\[rule (\d+)/(\d+)\])?\s+\[(.*)\]$")
@@ -248,11 +258,25 @@ class ArthasHttpClient(object):
     def clear(self, clazz, method):
         return self.exec("mock %s %s --clear" % (clazz, method))
 
-    def remove_proxy_route(self, route):
-        return self.exec("springboot --remove --route " + route)
+    def serve_console(self, route="/arthas/**", encrypt=False, key=None, iv=None):
+        """Open a console route on the app port: ``mock --serve --serve-route``."""
+        command = "mock --serve --serve-route " + route
+        if encrypt:
+            command += " --encrypt"
+            if key:
+                command += " --encrypt-secret %s:%s" % (key, iv or "0123456789abcdef")
+        return self.exec(command)
+
+    def stop_serving(self):
+        """Close every console route in the JVM: ``mock --serve-off`` (no path argument)."""
+        return self.exec("mock --serve-off")
+
+    def remove_proxy_route(self, route=None):
+        """Compatibility helper: ``--serve-off`` removes all routes, so the path is ignored."""
+        return self.stop_serving()
 
     def list_proxy_routes(self):
-        result = self.exec("springboot --list")
+        result = self.exec("mock --list")
         return [line.strip() for line in result.text.splitlines() if "->" in line]
 
 

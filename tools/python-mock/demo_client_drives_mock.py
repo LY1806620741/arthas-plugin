@@ -65,18 +65,18 @@ def main(argv=None):
         status, body = http(app.url("/order/7"), trace="whatever")
         check("基线：未装 mock 时返回真实值", status == 200 and "REAL-7" in body, body.strip())
 
-        step("2. 一次 attach：把控制台接到应用端口（明文 + 密文两条路由）")
+        step("2. 一次 attach：把控制台接到应用端口（明文 + 密文两条路由，端口自动探测）")
         pid = app.process.pid
         code, output = arthas(arthas_home, telnet_port, pid,
-                              "springboot --proxy-http --route %s --target-host 127.0.0.1 --target-port %d;"
-                              "springboot --proxy-http --route %s --target-host 127.0.0.1 --target-port %d"
-                              " --encrypt --encrypt-key %s --encrypt-iv %s"
-                              % (CONSOLE_ROUTE, http_port, ENC_CONSOLE_ROUTE, http_port, KEY, IV),
+                              "mock --serve --serve-route %s;"
+                              "mock --serve --serve-route %s --encrypt --encrypt-secret %s:%s"
+                              % (CONSOLE_ROUTE, ENC_CONSOLE_ROUTE, KEY, IV),
                               os.path.join(CACHE, "client-attach.log"), http_port=http_port)
         check("明文路由 %s" % CONSOLE_ROUTE,
-              "Route injected successfully: %s -> 127.0.0.1:%d" % (CONSOLE_ROUTE, http_port) in output,
-              brief(output, "Route injected successfully"))
-        encrypted_injected = "Route injected successfully: %s -> 127.0.0.1:%d" % (ENC_CONSOLE_ROUTE, http_port)
+              "Console route ready: %s -> 127.0.0.1:%d (spring-mvc, plain)" % (CONSOLE_ROUTE, http_port) in output,
+              brief(output, "Console route ready"))
+        encrypted_injected = ("Console route ready: %s -> 127.0.0.1:%d (spring-mvc, AES" %
+                              (ENC_CONSOLE_ROUTE, http_port))
         check("密文路由 %s (AES)" % ENC_CONSOLE_ROUTE, encrypted_injected in output,
               brief(output, encrypted_injected))
 
@@ -178,12 +178,12 @@ def main(argv=None):
               '"state"' in aes.decrypt_b64(raw, KEY, IV).decode("utf-8"),
               aes.decrypt_b64(raw, KEY, IV).decode("utf-8")[:80])
 
-        step("8. 由客户端自己撤销路由，再卸载 Arthas")
-        encrypted_client.remove_proxy_route(ENC_CONSOLE_ROUTE)
+        step("8. 由客户端自己撤销入口（--serve-off 一次全撤），再卸载 Arthas")
+        off = client.stop_serving()
+        check("mock --serve-off 撤掉全部入口", "Removed 2 console route(s)." in off.text,
+              off.text.replace("\n", " "))
         status, _ = http(app.url(ENC_CONSOLE_PREFIX + "/api"), method="POST", data=b"{}")
         check("撤销后密文通道 404", status == 404, "status=%d" % status)
-
-        client.remove_proxy_route(CONSOLE_ROUTE)
         status, _ = http(app.url(CONSOLE_PREFIX + "/api"), method="POST", data=b"{}")
         check("撤销后明文通道 404", status == 404, "status=%d" % status)
 

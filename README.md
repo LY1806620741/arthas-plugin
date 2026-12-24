@@ -4,17 +4,17 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#requirements)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#requirements)
-[![Tests](https://img.shields.io/badge/tests-58%20unit%20%2B%2016%20integration%20%2B%2020%20py-brightgreen.svg)](#regression-tests)
+[![Tests](https://img.shields.io/badge/tests-69%20unit%20%2B%2019%20integration%20%2B%2020%20py-brightgreen.svg)](#regression-tests)
 [![中文](https://img.shields.io/badge/README-中文-red.svg)](README.zh-CN.md)
 
 An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](https://github.com/alibaba/arthas):
 
 - **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method. Expressions can use `#traceId` (**off by default** — one rule opts in with `--trace-id`, other rules pay nothing); the source is auto-detected from **SLF4J MDC**, **OpenTelemetry** or **SkyWalking**.
-- **`springboot`** — expose the Arthas HTTP console through your Spring MVC app's own port, optionally AES-encrypted. Routes can be listed and removed at runtime, and never silently override your own mappings.
+- **`mock --serve`** — expose the Arthas HTTP console through your **Spring MVC or WebFlux** app's own port, optionally AES-encrypted. Routes are listed and withdrawn at runtime, are restored when Arthas exits, and never silently override your own mappings.
 
-The deliverable is a single jar, `arthas-plugin-0.0.7.jar`, which **patches the official `arthas-core.jar`**.
+The deliverable is a single jar, `arthas-plugin-0.1.0.jar`, which **patches the official `arthas-core.jar`**.
 
-> 中文说明：[README.zh-CN.md](README.zh-CN.md) · **Docs site: <https://ly1806620741.github.io/arthas-plugin/>** · **Runnable demo: [`demo/springboot-demo`](demo/springboot-demo)**
+> 中文说明：[README.zh-CN.md](README.zh-CN.md) · **Docs site: <https://ly1806620741.github.io/arthas-plugin/>** · **Runnable demos: [`demo/springboot-demo`](demo/springboot-demo) (MVC) and [`demo/webflux-demo`](demo/webflux-demo) (reactive)**
 
 ## Contents
 
@@ -22,7 +22,7 @@ The deliverable is a single jar, `arthas-plugin-0.0.7.jar`, which **patches the 
 - [Quick start](#quick-start)
 - [mock: fake a method](#mock-fake-a-method)
 - [Per-case routing: `--when` + `#traceId`](#per-case-routing-with---when-and-traceid-off-by-default-opt-in-per-rule)
-- [springboot: proxy the console](#springboot-proxy-the-console)
+- [Served console: `mock --serve`](#served-console-mock---serve-spring-mvc--webflux)
 - [Regression tests](#regression-tests)
 - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
@@ -42,7 +42,7 @@ The deliverable is a single jar, `arthas-plugin-0.0.7.jar`, which **patches the 
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. Patch it (arthas-core.jar is replaced, the original is kept as arthas-core.jar.bak)
-java -jar /path/to/arthas-plugin-0.0.7.jar
+java -jar /path/to/arthas-plugin-0.1.0.jar
 
 # 3. Attach as usual
 ./as.sh              # or: java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ Check the banner — a non-empty `plugin_version` means the patch is live:
 
 ```text
 version        4.1.7
-plugin_version 0.0.6 (2026-12-24 11:43:24 +08:00)
+plugin_version 0.1.0 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` evaluates OGNL, so turn strict mode off once per session:
@@ -70,8 +70,8 @@ options strict false
 | Make a method throw, to verify fallback/retry | `mock com.demo.OrderService load -e 'new java.lang.IllegalStateException("boom")'` |
 | Find out where the trace id actually lives (read-only) | `mock --trace-id` |
 | Drop every mock | `mock --clear-all` |
-| Expose the Arthas console on the app port | `springboot --proxy-http --route /arthas/**` |
-| Withdraw injected routes | `springboot --remove-all` |
+| Expose the Arthas console on the app port | `mock --serve --serve-route /arthas/**` |
+| Withdraw injected routes | `mock --serve-off` |
 | Drive mocks from a Python script and assert over HTTP | `python3 tools/python-mock/demo_client_drives_mock.py` |
 
 To see the whole chain first: `python3 tools/python-mock/demo_client_drives_mock.py` — it packages, unpacks Arthas,
@@ -319,61 +319,91 @@ Expression aliases available in `--when` / `-b` / `-a`: `#traceId` (maps to `#th
 `#json` (maps to `#this.json`), plus `startswith` / `endswith` as lenient spellings of `startsWith` / `endsWith`.
 `#this` exposes `params`, `clazz`, `method`, `returnObj`, `throwExp`, `json`, `skip`, `traceId`.
 
-## springboot: proxy the console
+## Served console: `mock --serve` (Spring MVC + WebFlux)
+
+`mock --serve` turns the **application's own port** into an Arthas HTTP console endpoint, so a test or dashboard can
+drive mocks over plain HTTP: no telnet, no extra port to open, no firewall change. Both **Spring MVC** and
+**WebFlux (reactive)** applications are supported; the detected stack is printed back to you.
 
 ```text
-springboot --proxy-http
-# Route injected successfully: /arthas/** -> 127.0.0.1:8563
+mock --serve
+# Console route ready: /arthas/** -> 127.0.0.1:8563 (spring-mvc, plain). Scripts can POST {"action":"exec","command":"mock --list"} to /arthas/api
 
-springboot --proxy-http --route /debug/arthas/** --target-host 127.0.0.1 --target-port 8563
-springboot --proxy-http --encrypt --encrypt-key arthas --encrypt-iv 0123456789abcdef
+mock --serve --serve-route /debug/arthas/**
+# Console route ready: /debug/arthas/** -> 127.0.0.1:8563 (spring-mvc, plain). ... to /debug/arthas/api
+
+mock --serve --serve-route /diag/** --encrypt --encrypt-secret demo-key:0123456789abcdef
+# Console route ready: /diag/** -> 127.0.0.1:8563 (spring-mvc, AES/CBC/PKCS5Padding). ...
 ```
 
 ```bash
-curl http://127.0.0.1:8080/arthas/
+curl -s http://127.0.0.1:8080/arthas/api \
+  -H 'Content-Type: application/json' \
+  -d '{"action":"exec","command":"version"}'
 ```
 
-Re-injecting the same route is safe: the old mapping is unregistered first, so you never hit `Ambiguous mapping`.
+| Piece | Default | Meaning |
+| --- | --- | --- |
+| `--serve` | off | Inject the console route (the only switch that turns it on) |
+| `--serve-route` | `/arthas/**` | Path prefix the application exposes |
+| `--encrypt` + `--encrypt-secret key:iv` | off / `arthas:0123456789abcdef` | AES/CBC/PKCS5Padding + Base64 on request and response bodies |
+| `--serve-target host:port` | auto-detected | Override the console address (proxy a different port / a sidecar) |
+| `--serve-off` | — | Withdraw **all** routes; takes no path argument |
+
+The target port needs no manual wiring: the plugin reads `getHttpPort()` from the running `ArthasBootstrap`, which is
+why `mock --serve` "just knows" where the console lives. Attach without an HTTP port and it refuses up front instead of
+injecting a route that can only return 502:
+
+```text
+mock --serve
+# Arthas HTTP console is off in this JVM (attach with --http-port <port> first), so there is nothing to proxy. Nothing was injected.
+```
 
 ### Route lifecycle
 
 ```text
-springboot --list                       # what this plugin currently serves
-# Injected proxy routes:
-#   /arthas/** -> 127.0.0.1:8563 (plain)
+mock --list
+# No active mocks.
+# Proxy routes:
+#   /arthas/** -> 127.0.0.1:8563 (spring-mvc, plain)
 
-springboot --remove --route /arthas/**  # Removed 1 proxy route(s) for /arthas/**.
-springboot --remove-all                 # Removed 2 proxy route(s).
+mock --serve-off
+# Removed 1 console route(s).
 ```
 
-- **Injection is idempotent**: re-running the same `--route` unregisters the previous mapping before registering the new one
-  (this is why re-injection never throws `Ambiguous mapping`), and the previous registration is dropped from `--list`.
-- **Removal is verified, not fire-and-forget**: after calling `unregisterMapping`, the plugin re-reads
-  `getHandlerMethods()` and only reports `Removed` when the mapping is really gone. Requests to that path then fall
-  back to the application's own handling (usually a 404).
-- **Conflicts are pre-checked**: before registering, the plugin compares the target pattern with every existing
-  `RequestMappingInfo` on that `RequestMappingHandlerMapping`. If the application already owns `/arthas/**`, you get:
+- **Idempotent**: serving the same route twice is a no-op (`Console route already served: ...`), so scripts can call it
+  defensively.
+- **Withdrawal is whole-JVM and verified**: `mock --serve-off` re-reads `getHandlerMethods()` (MVC) / the
+  `DispatcherHandler` chain (WebFlux) and only reports `Removed` when the mapping is really gone. Requests to that path
+  then fall back to your application (usually a 404). No path argument is accepted — one command, one state, nothing to
+  mistype.
+- **Restored when Arthas exits**: `stop` (and JVM shutdown) runs the same withdrawal through a patch on Arthas's own
+  `StopCommand`, so a closed console never leaves a route pointing at a dead port.
+- **Conflicts are refused before injection**: if your application already owns the prefix (or an endpoint under it),
+  nothing is registered and you get an actionable message:
 
   ```text
-  Route /conflict/** conflicts with an existing Spring MVC mapping (/conflict/**). Choose another --route, or remove the application mapping first.
+  Route /sample/** conflicts with an existing Spring MVC mapping (/sample/list). Choose another --serve-route, or remove the application mapping first.
   ```
 
-  Nothing is registered in that case, so the application's own handler keeps working. (Spring itself would happily
-  register a duplicate pattern and silently shadow your handler, which is exactly what this check prevents.)
-- **Partial failure is reported, not hidden**: if a JVM has several Spring contexts and one of them conflicts,
-  the command still injects the rest and appends the conflict message to the success line.
+  Spring on its own would happily register a duplicate pattern and silently shadow your handler; this check is what
+  prevents that. Pick `--serve-route` outside your API surface (`/arthas/**` by default) and both live together.
+- **Partial failure is reported, not hidden**: with several Spring contexts in one JVM, the routes that can be injected
+  are injected, and the conflict text is appended to the success line.
+
+`springboot --proxy-http` from 0.0.x still works as a **deprecated alias** of `mock --serve` (it prints a hint), so old
+scripts keep running while you migrate.
 
 ### Python client: install mocks over HTTP
 
-Once `springboot --proxy-http --route /arthas/**` exposes the Arthas HTTP console on the application port, a test
-script never needs telnet: `POST /arthas/api` with `{"action":"exec","command":"..."}`, check `state`, and read the
-console text out of `results[*].message` (the whole `mock --list` table arrives as one message).
-`tools/python-mock/arthas_http_client.py` wraps that protocol:
+Once `mock --serve` exposes the console on the application port, a test never needs telnet: `POST <prefix>/api` with
+`{"action":"exec","command":"..."}`, check `state`, and read the console text out of `results[*].message` (the whole
+`mock --list` table arrives as one message). `tools/python-mock/arthas_http_client.py` wraps that protocol:
 
 ```python
 from arthas_http_client import ArthasHttpClient
 
-client = ArthasHttpClient("http://127.0.0.1:8080/arthas")   # route injected by springboot
+client = ArthasHttpClient("http://127.0.0.1:8080/arthas")   # route opened by `mock --serve`
 client.strict_off()
 client.install_mock("demo.DemoApplication$OrderService", "load",
                     after="#this.returnObj=null",
@@ -388,48 +418,20 @@ print(client.list_mocks())        # raw rule lines
 client.clear_all()                # drop the rules, behaviour is real again
 ```
 
-Consecutive commands can collide on the Arthas session lock: the plugin waits up to 2s and the client
-retries `someone else is enhancing classes` on its own, so scripts need no retry logic. A test case is three
-steps: install -> hit the application -> assert. Failures surface as `ArthasCommandError`
-carrying `state`, the raw JSON and the console's own wording, so nothing fails silently. The encrypted route is the
-same client with key/iv:
+The interesting part is that the Python side only ever speaks HTTP; the mock itself runs inside the JVM. The whole
+chain — start app, attach, `mock --serve`, install rules, assert per trace id, `mock --serve-off`, assert 404 — is one
+command:
+
+```bash
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.0.jar
+```
+
+The encrypted route is the same client with key/iv:
 
 ```python
 enc = ArthasHttpClient("http://127.0.0.1:8080/diag", key="demo-key", iv="0123456789abcdef")
 enc.exec("mock --list")
 ```
-
-The full flow (two trace-routed rules -> hit/miss assertions -> `--list` -> `--clear-all` -> encrypted console ->
-the client revoking its own routes):
-
-```bash
-python3 tools/python-mock/demo_client_drives_mock.py
-```
-
-One honest limitation: the bookkeeping map lives in the Arthas plugin classloader. If you `stop`/detach Arthas
-without `--remove`, the mapping stays in the application and a fresh Arthas session can no longer remove it
-(its own `--list` is empty). Either `--remove` before you quit, or restart the JVM.
-
-With `--encrypt`, requests must be `AES/CBC/PKCS5Padding` ciphertext and responses come back encrypted
-(`Content-Type: text/plain;charset=UTF-8`). A plain browser will not work:
-
-```python
-# pure standard library, shipped in this repo -- no pycryptodome needed
-import sys; sys.path.insert(0, "tools/python-mock")
-import aes
-
-KEY, IV = "arthas", "0123456789abcdef"          # the plugin UTF-8 encodes, zero-pads and truncates to 16 bytes
-body = aes.encrypt_b64('{"id": 1}', KEY, IV)    # send this as the request body
-plain = aes.decrypt_b64(response_text, KEY, IV)  # decrypt the response back to JSON
-```
-
-Padding is **PKCS#5** (a run of `N` bytes each equal to `N`), not space padding. `tools/python-mock/aes.py`
-self-checks against the FIPS-197 and NIST SP 800-38A vectors, and the end-to-end demo decrypts a real
-plugin response with it -- which verifies both sides at once.
-
-Known limits: Spring MVC only (no WebFlux); buffered (non-streaming) proxying; symmetric crypto meant for
-internal tooling rather than a public gateway; and if the plugin's bookkeeping is lost (Arthas detached without
-`--remove`), only a JVM restart clears the leftover mapping.
 
 ## Regression tests
 
@@ -462,7 +464,10 @@ attaches to a live Spring Boot / plain Java process, then asserts on real HTTP r
 | `-v` prints enhanced bytecode | ✓ | ✓ decompiled text appears in command output |
 | `--when` multi-rule routing | ✓ | ✓ two conditional rules + fallback on one method |
 | `--when` + `-b` (return early / rewrite args) | ✓ | ✓ `before-case` returned only for matching trace id |
-| `springboot --list` / `--remove` / `--remove-all` | ✓ | ✓ route removed, path falls back to 404 |
+| `mock --serve` / `mock --list` / `mock --serve-off` (MVC) | ✓ | ✓ route removed, path falls back to 404 |
+| `mock --serve` on a WebFlux app | - | ✓ real reactive forwarding, `(webflux, plain)` |
+| `mock --serve` with the HTTP console off | ✓ | ✓ refuses up front, injects nothing |
+| Route restored after `stop` | - | ✓ real attach: 200 while attached, 404 after exit |
 | Proxy route conflicts with an app mapping | ✓ | ✓ clear error, app's handler untouched |
 | `mock` + native `watch` / `trace` in one session | - | ✓ `watch` prints `@String[mocked]`, `trace` shows `OgnlMockAdvice` |
 | `#traceId` / `#this.traceId` inside OGNL (only on `--trace-id` rules) | ✓ | ✓ trace id injected into the return value |
@@ -470,12 +475,12 @@ attaches to a live Spring Boot / plain Java process, then asserts on real HTTP r
 | `mock --trace-id` probe / `#N` and `traceId=on` in `--list` | ✓ | ✓ real attach, prints detection and resolution |
 | `--disable` / `--enable` / `--remove` by rule id | ✓ | ✓ real attach: disabled falls back to real logic, enabled matches again, removed disappears |
 | strict mode rejection | ✓ | ✓ prompts `options strict false` |
-| `springboot --proxy-http` (default / custom route) | ✓ | ✓ real forwarding |
-| Same route re-injected | ✓ | ✓ no `Ambiguous mapping`, still forwarding |
+| `mock --serve` (default / custom route) | ✓ | ✓ real forwarding |
+| Same route served twice | ✓ | ✓ idempotent, still forwarding |
 | `--encrypt` AES round-trip | ✓ | ✓ client decrypts the response |
 | jar merge / version validation | ✓ | ✓ real `arthas-bin.zip` |
 | Python HTTP client installs `mock` rules and asserts per trace id | - | - (real attach + real console: install / list / clear-all / revoke) |
-| `springboot` inject (plain + `--encrypt`) -> python mock dispatch -> `--remove` withdraw | - | - (8-step e2e, real attach + real HTTP + real decryption) |
+| `mock --serve` (plain + `--encrypt`) -> python mock dispatch -> `--serve-off` withdraw | - | - (8-step e2e, real attach + real HTTP + real decryption) |
 
 GitHub Actions runs three layers, and **the integration stage uses the built jar itself**:
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>arthas-plugin — mock and springboot for Arthas 4.1.7</title>
+<title>arthas-plugin — mock + served console for Arthas 4.1.7</title>
 <meta name="description" content="An Arthas 4.1.7 enhancement pack: mock any method at runtime, route mocks by trace id, and expose the Arthas console through your Spring MVC port.">
 <style>
   :root{
@@ -54,7 +54,7 @@
     <nav>
       <a href="#mock">mock</a>
       <a href="#trace">--when + #traceId</a>
-      <a href="#springboot">springboot</a>
+      <a href="#springboot">mock --serve</a>
       <a href="#chain">chain</a>
       <a href="#client">py client</a>
       <a href="zh.html">中文</a>
@@ -70,7 +70,7 @@
       An <strong>Arthas 4.1.7 enhancement pack</strong> that adds three commands to
       <a href="https://github.com/alibaba/arthas">Arthas</a>: <code>mock</code> (rewrite returns, throw, rewrite args —
       with per-trace-id routing and a <code>#traceId</code> variable that is off by default), and
-      <code>springboot</code> (expose the Arthas console through your own Spring MVC port, and remove it again).
+      <code>mock --serve</code> (expose the Arthas console through your own Spring MVC / WebFlux port, and withdraw it again).
     </p>
     <div class="badges">
       <a href="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml"><img alt="build" src="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml/badge.svg"></a>
@@ -87,7 +87,7 @@
     <div class="card"><h4>mock</h4><p>Return a fake value, throw a fake exception, or rewrite arguments. No restart, no redeploy.</p></div>
     <div class="card"><h4>mock --when</h4><p>Route by trace id or any OGNL condition. Many rules per method; first match wins, no match runs the real body.</p></div>
     <div class="card"><h4>#traceId</h4><p>Finds the current trace id from MDC / OpenTelemetry / SkyWalking. Off by default and free unless asked: one rule opts in with <code>--trace-id</code>; <code>mock --trace-id</code> only probes.</p></div>
-    <div class="card"><h4>springboot</h4><p>Injects <code>/arthas/**</code> into your Spring MVC app. List it, remove it, never clobber your own mapping.</p></div>
+    <div class="card"><h4>mock --serve</h4><p>Injects <code>/arthas/**</code> into your Spring MVC or WebFlux app. List it, withdraw it, and it is restored when Arthas stops — never clobbers your own mapping.</p></div>
   </section>
 
   <h2 id="quickstart">Quick start</h2>
@@ -95,7 +95,7 @@
 unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
 
 <span class="o"># 2. patch arthas-core.jar (original kept as arthas-core.jar.bak)</span>
-java -jar /path/to/arthas-plugin-0.0.7.jar
+java -jar /path/to/arthas-plugin-0.1.0.jar
 
 <span class="o"># 3. attach as usual, then disable strict mode for OGNL</span>
 ./as.sh
@@ -147,18 +147,18 @@ resolved      : &lt;none&gt;
     requests whose trace id matches neither condition execute the original method body untouched.
   </div>
 
-  <h2 id="springboot">Demo 3 — expose, list, remove the console route</h2>
-  <pre><span class="p">[arthas@2371]$</span> springboot --proxy-http --route /arthas/demo/** --target-port 8563
+  <h2 id="springboot">Demo 3 — serve, list, withdraw the console route</h2>
+  <pre><span class="p">[arthas@2371]$</span> mock --serve --serve-route /arthas/demo/**
 <span class="c">Route injected successfully: /arthas/demo/** -&gt; 127.0.0.1:8563</span>
 
-<span class="p">[arthas@2371]$</span> springboot --list
-<span class="c">Injected proxy routes:</span>
+<span class="p">[arthas@2371]$</span> mock --list
+<span class="c">Proxy routes:</span>
   /arthas/demo/** -&gt; 127.0.0.1:8563 (plain)
 
 <span class="c">Total: 1</span>
 
-<span class="p">[arthas@2371]$</span> springboot --remove --route /arthas/demo/**
-<span class="c">Removed 1 proxy route(s) for /arthas/demo/**.</span></pre>
+<span class="p">[arthas@2371]$</span> mock --serve-off
+<span class="c">Removed 1 console route(s).</span></pre>
   <table>
     <tr><th>Situation</th><th>Behaviour</th></tr>
     <tr><td>Same route injected twice</td><td>Old mapping unregistered first → no <code>Ambiguous mapping</code></td></tr>
@@ -241,8 +241,8 @@ ALL CHECKS PASSED</pre>
     <tr><td><code>-b</code> / <code>-a</code> / <code>-e</code> / <code>-j</code></td><td>✓ response or 500 changes</td></tr>
     <tr><td><code>--when</code> multi-rule routing by trace id</td><td>✓ VIP / EMPTY / original</td></tr>
     <tr><td><code>mock --trace-id</code></td><td>✓ prints adapters and resolved id</td></tr>
-    <tr><td><code>springboot --proxy-http</code> + AES</td><td>✓ forwards and decrypts</td></tr>
-    <tr><td><code>springboot --list</code> / <code>--remove</code></td><td>✓ 404 after removal</td></tr>
+    <tr><td><code>mock --serve</code> + AES</td><td>✓ forwards and decrypts</td></tr>
+    <tr><td><code>mock --list</code> / <code>mock --serve-off</code></td><td>✓ 404 after withdrawal</td></tr>
     <tr><td>Route conflicts with app mapping</td><td>✓ rejected, app handler intact</td></tr>
     <tr><td>mock + <code>watch</code> + <code>trace</code> chain</td><td>✓ mocked value and advice observed</td></tr>
   </table>

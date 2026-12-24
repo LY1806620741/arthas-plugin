@@ -162,6 +162,12 @@
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webflux</artifactId>
+            <version>${spring.boot.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
             <version>${spring.boot.version}</version>
             <scope>test</scope>
@@ -192,7 +198,8 @@
                                         com/taobao/arthas/core/view/ObjectView.java,
                                         com/taobao/arthas/core/command/BuiltinCommandPack.java,
                                         com/taobao/arthas/core/GlobalOptions.java,
-                                        com/taobao/arthas/core/util/ArthasBanner.java
+                                        com/taobao/arthas/core/util/ArthasBanner.java,
+                                        com/taobao/arthas/core/command/basic1000/StopCommand.java
                                     </includes>
                                     <overWrite>true</overWrite>
                                 </artifactItem>

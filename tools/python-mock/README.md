@@ -3,7 +3,7 @@
 > 中文: [README.zh-CN.md](README.zh-CN.md)
 
 A test script should not have to speak telnet to install one mock. Once
-`springboot --proxy-http --route /arthas/**` maps the Arthas HTTP console onto the application port, one base URL
+`mock --serve --serve-route /arthas/**` maps the Arthas HTTP console onto the application port, one base URL
 serves both the app and Arthas, and a case is three steps: install, hit the app, assert.
 
 Standard library only — nothing to `pip install`.
@@ -29,7 +29,7 @@ POST http://127.0.0.1:8080/arthas/api
 ```python
 from arthas_http_client import ArthasHttpClient
 
-client = ArthasHttpClient("http://127.0.0.1:8080/arthas")   # route injected by springboot
+client = ArthasHttpClient("http://127.0.0.1:8080/arthas")   # route opened by mock --serve
 client.strict_off()
 
 # one method, two rules, routed by trace id
@@ -116,4 +116,4 @@ python3 tools/python-mock/test_arthas_http_client.py -v
 16 cases cover: the request envelope and `/api` path, `sessionId` pass-through, joining several messages, an empty rule
 list, `FAILED` state with the console's wording, HTTP 502, the command strings `install_mock` builds (`--when` /
 `--regex` / `-e` / `-j` / `-b` combinations), refusing expressions that mix quote styles, `clear` / `clear_all` /
-`springboot --list` parsing and `--remove`, and the encryption round trip (including a wrong key answered with 400).
+`mock --list` parsing and `mock --serve-off`, and the encryption round trip (including a wrong key answered with 400).
