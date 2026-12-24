@@ -407,10 +407,15 @@ public class MockCommand extends AnnotatedCommand {
             }
 
             StringBuilder verboseOutput = new StringBuilder();
+            StringBuilder ruleOutput = new StringBuilder();
             for (Map.Entry<Class<?>, Set<String>> entry : methodsByTargetClass.entrySet()) {
                 Class<?> targetClass = entry.getKey();
                 Set<String> matchedMethods = entry.getValue();
-                putRuntimeMocks(runtimeAdviceClass, targetClass, matchedMethods, this);
+                for (String summary : putRuntimeMocks(runtimeAdviceClass, targetClass, matchedMethods, this)) {
+                    if (summary != null && ruleOutput.indexOf(summary) < 0) {
+                        ruleOutput.append(summary).append('\n');
+                    }
+                }
                 Set<String> allMockedMethods = getRuntimeMockedMethods(runtimeAdviceClass, targetClass);
                 byte[] enhancedBytes = AsmMockEnhancer.enhance(targetClass, allMockedMethods);
 
@@ -436,7 +441,17 @@ public class MockCommand extends AnnotatedCommand {
             RetransformCommand.addRetransformEntry(entries);
             inst.retransformClasses(methodsByTargetClass.keySet().toArray(new Class[0]));
 
-            process.appendResult(EnhancerModelFactory.create(affect, true, "Mock installed."));
+            // 规则结果同时走两条通道：affect 的 message 让 HTTP exec 的 results[*].message 能看到，
+            // EchoModel 让 telnet 控制台能看到（控制台只打印 echo，不打印 affect 的 message）
+            String installedMessage = ruleOutput.length() == 0
+                    ? "Mock installed."
+                    : "Mock installed.\n" + ruleOutput.toString().trim();
+            process.appendResult(EnhancerModelFactory.create(affect, true, installedMessage));
+            if (ruleOutput.length() > 0) {
+                EchoModel ruleEcho = new EchoModel();
+                ruleEcho.setContent(ruleOutput.toString().trim());
+                process.appendResult(ruleEcho);
+            }
             if (verboseOutput.length() > 0) {
                 EchoModel echoModel = new EchoModel();
                 echoModel.setContent(verboseOutput.toString());
@@ -576,22 +591,27 @@ public class MockCommand extends AnnotatedCommand {
         }
     }
 
-    private static void putRuntimeMocks(Class<?> runtimeAdviceClass, Class<?> targetClass, Set<String> matchedMethods,
-            MockCommand mockCommand) throws ReflectiveOperationException {
+    private static java.util.List<String> putRuntimeMocks(Class<?> runtimeAdviceClass, Class<?> targetClass,
+            Set<String> matchedMethods, MockCommand mockCommand) throws ReflectiveOperationException {
+        java.util.List<String> summaries = new java.util.ArrayList<>();
         boolean ruleTraceId = mockCommand.ruleTraceIdEnabled();
         for (String methodName : matchedMethods) {
             if (runtimeAdviceClass == OgnlMockAdvice.class) {
-                OgnlMockAdvice.putMockConfig(targetClass, methodName, mockCommand.getBeforeOgnl(),
+                summaries.add(OgnlMockAdvice.putMockConfig(targetClass, methodName, mockCommand.getBeforeOgnl(),
                         mockCommand.getAfterOgnl(), mockCommand.getJsonPayload(), mockCommand.getExceptionOgnl(),
-                        mockCommand.getWhenOgnl(), GlobalOptions.strict, ruleTraceId);
+                        mockCommand.getWhenOgnl(), GlobalOptions.strict, ruleTraceId));
                 continue;
             }
             Method method = runtimeAdviceClass.getMethod("putMockConfig", Class.class, String.class, String.class,
                     String.class, String.class, String.class, String.class, boolean.class, boolean.class);
-            method.invoke(null, targetClass, methodName, mockCommand.getBeforeOgnl(), mockCommand.getAfterOgnl(),
-                    mockCommand.getJsonPayload(), mockCommand.getExceptionOgnl(), mockCommand.getWhenOgnl(),
-                    GlobalOptions.strict, ruleTraceId);
+            Object summary = method.invoke(null, targetClass, methodName, mockCommand.getBeforeOgnl(),
+                    mockCommand.getAfterOgnl(), mockCommand.getJsonPayload(), mockCommand.getExceptionOgnl(),
+                    mockCommand.getWhenOgnl(), GlobalOptions.strict, ruleTraceId);
+            if (summary instanceof String) {
+                summaries.add((String) summary);
+            }
         }
+        return summaries;
     }
 
     private static void removeRuntimeMock(Class<?> runtimeAdviceClass, Class<?> targetClass)
@@ -703,31 +723,102 @@ public class MockCommand extends AnnotatedCommand {
          * <p>不带 {@code --when} 的规则是兜底规则：注册时会清空该方法的其它规则（保持"重新 mock 即覆盖"的旧语义）；
          * 带 {@code --when} 的规则是条件规则：追加到列表，同一条表达式会被替换，多条按注册顺序匹配。</p>
          */
-        public static void putMockConfig(Class<?> clz, String methodPattern, String beforeOgnl, String afterOgnl,
+        public static String putMockConfig(Class<?> clz, String methodPattern, String beforeOgnl, String afterOgnl,
                 String jsonPayload, String exceptionOgnl, String whenOgnl, boolean strict, boolean traceId) {
             Map<String, List<MockConfig>> methodMocks = mockCommands.computeIfAbsent(clz,
                     key -> new ConcurrentHashMap<>());
+            String[] summary = new String[] { null };
             methodMocks.compute(methodPattern, (method, existing) -> {
                 List<MockConfig> rules = existing == null ? new ArrayList<>() : new ArrayList<>(existing);
                 long ruleId = -1L;
+                int cleared = 0;
+                int insertAt = -1;
+                MockConfig replaced = null;
+                boolean normalizedMatch = false;
                 if (StringUtils.isBlank(whenOgnl)) {
+                    // 不带 --when 是兜底规则：清空该方法所有规则，并把清掉的条数告诉调用方
+                    cleared = rules.size();
                     rules.clear();
                 } else {
-                    for (int i = rules.size() - 1; i >= 0; i--) {
-                        if (whenOgnl.equals(rules.get(i).getWhenOgnl())) {
-                            // 同一条 --when 再写一次是替换：沿用原 id，脚本里可以继续按 id 开关
-                            ruleId = rules.get(i).getId();
-                            rules.remove(i);
+                    String wanted = normalizeForCompare(whenOgnl);
+                    List<MockConfig> kept = new ArrayList<>(rules.size());
+                    for (MockConfig candidate : rules) {
+                        if (normalizeForCompare(candidate.getWhenOgnl()).equals(wanted)) {
+                            // 同一条 --when 再写一次是替换：沿用原 id 和原来的匹配位置，脚本里可以继续按 id 开关
+                            if (replaced == null) {
+                                replaced = candidate;
+                                insertAt = kept.size();
+                                ruleId = candidate.getId();
+                                normalizedMatch = !whenOgnl.equals(candidate.getWhenOgnl());
+                            }
+                            continue;
                         }
+                        kept.add(candidate);
                     }
+                    rules = kept;
                 }
                 if (ruleId < 0) {
                     ruleId = RULE_ID_SEQ.incrementAndGet();
                 }
-                rules.add(new MockConfig(ruleId, beforeOgnl, afterOgnl, jsonPayload, exceptionOgnl, whenOgnl, strict,
-                        traceId));
+                MockConfig fresh = new MockConfig(ruleId, beforeOgnl, afterOgnl, jsonPayload, exceptionOgnl, whenOgnl,
+                        strict, traceId);
+                if (insertAt >= 0 && insertAt <= rules.size()) {
+                    rules.add(insertAt, fresh);
+                } else {
+                    rules.add(fresh);
+                }
+                summary[0] = describeRegistration(ruleId, rules.size(), cleared, replaced, normalizedMatch,
+                        beforeOgnl, afterOgnl, jsonPayload, exceptionOgnl, traceId);
                 return rules;
             });
+            return summary[0];
+        }
+
+        /** 注册结果文案：新增 / 完全重复 / 同条件换了动作 / 兜底规则清掉了旧规则。 */
+        private static String describeRegistration(long ruleId, int ruleCount, int cleared, MockConfig replaced,
+                boolean normalizedMatch, String beforeOgnl, String afterOgnl, String jsonPayload,
+                String exceptionOgnl, boolean traceId) {
+            String suffix = " (method now has " + ruleCount + " rule" + (ruleCount == 1 ? "" : "s") + ")";
+            if (cleared > 0) {
+                return "Rule #" + ruleId + " added" + suffix + "; cleared " + cleared
+                        + " previous rule(s) of this method, because no --when means catch-all.";
+            }
+            if (replaced == null) {
+                return "Rule #" + ruleId + " added" + suffix + ".";
+            }
+            boolean sameBody = sameText(replaced.getBeforeOgnl(), beforeOgnl)
+                    && sameText(replaced.getAfterOgnl(), afterOgnl)
+                    && sameText(replaced.getJsonPayload(), jsonPayload)
+                    && sameText(replaced.getExceptionOgnl(), exceptionOgnl)
+                    && replaced.usesTraceId() == traceId;
+            String how = normalizedMatch ? "same --when after normalization" : "same --when";
+            if (sameBody) {
+                return "Rule #" + ruleId + " already exists (" + how + ", identical action, id kept)" + suffix + ".";
+            }
+            return "Rule #" + ruleId + " replaced (" + how + ", action updated)" + suffix + ".";
+        }
+
+        /** 空白与引号写法不同但语义相同的 --when 视为同一条规则。 */
+        private static String normalizeForCompare(String expression) {
+            if (expression == null) {
+                return "";
+            }
+            String normalized;
+            try {
+                normalized = normalizeMockExpression(expression);
+            } catch (Throwable e) {
+                normalized = expression;
+            }
+            if (normalized == null) {
+                return "";
+            }
+            return normalized.replaceAll("\\s+", " ").trim();
+        }
+
+        private static boolean sameText(String left, String right) {
+            String a = left == null ? "" : left.trim();
+            String b = right == null ? "" : right.trim();
+            return a.equals(b);
         }
 
         public static void removeMock(Class<?> clz) {

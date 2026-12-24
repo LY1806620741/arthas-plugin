@@ -897,6 +897,100 @@ public class MockCommandTest {
     }
 
     @Test
+    @DisplayName("重复规则检测：added / already exists / replaced / cleared，同一条 --when 不会堆成两条")
+    void testDuplicateRuleDetection() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+        CaseTarget target = new CaseTarget();
+        try {
+            CommandProcess added = mockCommandProcess(instrumentation);
+            buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0] == \"a\"", "#this.returnObj=\"case-a\"").process(added);
+            String addedOutput = installOutput(added);
+            Assertions.assertTrue(addedOutput.contains("added") && addedOutput.contains("now has 1 rule"),
+                    () -> "首次安装应提示 added: " + addedOutput);
+            long originalId = ruleIdOf(caseRuleLines(), "case-a");
+
+            // 一模一样的规则再装一次：判定重复，不新增
+            CommandProcess same = mockCommandProcess(instrumentation);
+            buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0] == \"a\"", "#this.returnObj=\"case-a\"").process(same);
+            String sameOutput = installOutput(same);
+            Assertions.assertTrue(sameOutput.contains("already exists") && sameOutput.contains("id kept"),
+                    () -> "完全重复应提示 already exists: " + sameOutput);
+            Assertions.assertEquals(1, caseRuleLines().size(), "重复规则不应堆成两条");
+
+            // 同一条 --when 但动作变了：替换，id 不变
+            CommandProcess changed = mockCommandProcess(instrumentation);
+            buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0] == \"a\"", "#this.returnObj=\"case-a2\"").process(changed);
+            String changedOutput = installOutput(changed);
+            Assertions.assertTrue(changedOutput.contains("replaced") && changedOutput.contains("action updated"),
+                    () -> "同条件换动作应提示 replaced: " + changedOutput);
+            Assertions.assertEquals(1, caseRuleLines().size());
+            Assertions.assertEquals(originalId, ruleIdOf(caseRuleLines(), "case-a2"), "替换应沿用原 id");
+            Assertions.assertEquals("case-a2", target.value("a"));
+
+            // 写法不同（多余空格）但语义相同，也算同一条
+            CommandProcess variant = mockCommandProcess(instrumentation);
+            buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0]  ==  \"a\"", "#this.returnObj=\"case-a3\"").process(variant);
+            String variantOutput = installOutput(variant);
+            Assertions.assertTrue(variantOutput.contains("after normalization"),
+                    () -> "写法不同但等价应提示 after normalization: " + variantOutput);
+            Assertions.assertEquals(1, caseRuleLines().size(), "归一化后相同的规则不应新增");
+            Assertions.assertEquals("case-a3", target.value("a"));
+
+            // 替换不改变匹配顺序：后加的规则仍然排在后面
+            buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0] == \"b\"", "#this.returnObj=\"case-b\"").process(
+                            mockCommandProcess(instrumentation));
+            buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0] == \"a\"", "#this.returnObj=\"case-a4\"").process(
+                            mockCommandProcess(instrumentation));
+            List<String> ordered = caseRuleLines();
+            Assertions.assertEquals(2, ordered.size(), () -> String.join("\n", ordered));
+            Assertions.assertTrue(ordered.get(0).contains("case-a4") && ordered.get(1).contains("case-b"),
+                    () -> "替换后应留在原来的匹配位置: " + String.join("\n", ordered));
+
+            // 不带 --when 的兜底规则会清掉旧规则，并把清掉的条数说清楚
+            CommandProcess catchAll = mockCommandProcess(instrumentation);
+            buildAfterMockCommand(CaseTarget.class.getName(), "value", "#this.returnObj=\"fallback\"")
+                    .process(catchAll);
+            String catchAllOutput = installOutput(catchAll);
+            Assertions.assertTrue(catchAllOutput.contains("cleared 2 previous rule")
+                            && catchAllOutput.contains("catch-all"),
+                    () -> "兜底规则应提示清掉了几条: " + catchAllOutput);
+            Assertions.assertEquals(1, caseRuleLines().size());
+            Assertions.assertEquals("fallback", target.value("a"));
+        } finally {
+            clearMock(instrumentation, CaseTarget.class.getName(), "value");
+        }
+    }
+
+    /** 取 mock 命令回显的规则文案（affect 的 message），用于断言 added / replaced / already exists。 */
+    private static String installOutput(CommandProcess process) {
+        org.mockito.ArgumentCaptor<com.taobao.arthas.core.command.model.ResultModel> captor =
+                org.mockito.ArgumentCaptor.forClass(com.taobao.arthas.core.command.model.ResultModel.class);
+        Mockito.verify(process, Mockito.atLeastOnce()).appendResult(captor.capture());
+        StringBuilder builder = new StringBuilder();
+        for (com.taobao.arthas.core.command.model.ResultModel model : captor.getAllValues()) {
+            if (model instanceof com.taobao.arthas.core.command.model.EchoModel) {
+                builder.append(((com.taobao.arthas.core.command.model.EchoModel) model).getContent()).append('\n');
+                continue;
+            }
+            try {
+                Object message = model.getClass().getMethod("getMessage").invoke(model);
+                if (message != null) {
+                    builder.append(message).append('\n');
+                }
+            } catch (ReflectiveOperationException ignored) {
+                // 没有 message 字段的模型与本次断言无关
+            }
+        }
+        return builder.toString();
+    }
+
+    @Test
     @DisplayName("mock --trace-id 的探测输出与按条开启的 --list 标记")
     void testTraceDetectAndListFooter() throws Throwable {
         TraceVariableResolver.setPreferredMdcKey("tid");

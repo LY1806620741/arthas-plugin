@@ -88,7 +88,7 @@ def main(argv=None):
 
         step("4. 客户端下发 mock 规则，再按 traceId 验证")
         detection = client.detect_trace_id()
-        check("mock --trace-id detect 能看到 traceId 来源", "MDC(slf4j)" in detection.text, detection.text.replace("\n", " | "))
+        check("mock --trace-id 能探测 traceId 来源", "MDC(slf4j)" in detection.text, detection.text.replace("\n", " | "))
         installed = client.install_mock(TARGET, "load", after="#this.returnObj=null",
                                         when='#traceId.startsWith("null-")', trace_id=True)
         check("规则 1 真的装上了", "Mock installed." in installed.text, installed.text.replace("\n", " "))
@@ -125,6 +125,13 @@ def main(argv=None):
         check("规则里带 strict=false", all("strict=false" in rule for rule in rules), " | ".join(rules))
         check("只有开启的规则带 traceId=on 标记",
               all("traceId=on" in rule for rule in rules), " | ".join(rules))
+
+        duplicate = client.install_mock(TARGET, "load", after="#this.returnObj=null",
+                                        when='#traceId.startsWith("null-")', trace_id=True)
+        check("同一条规则再下发一次 -> already exists（不新增）",
+              "already exists" in duplicate.text, duplicate.text.replace("\n", " "))
+        check("重复下发后规则仍是 2 条", len(client.list_mocks()) == 2,
+              " | ".join(client.list_mocks()))
 
         step("5. 按规则 id 关闭 / 打开 / 删除整条规则（不重装）")
         rules = client.list_rules()

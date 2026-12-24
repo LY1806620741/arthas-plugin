@@ -93,7 +93,7 @@
 unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
 
 <span class="o"># 2. 增强 arthas-core.jar（原文件备份为 arthas-core.jar.bak）</span>
-java -jar /path/to/arthas-plugin-0.0.6.jar
+java -jar /path/to/arthas-plugin-0.0.7.jar
 
 <span class="o"># 3. 照常 attach，然后关掉 strict（OGNL mock 需要）</span>
 ./as.sh
@@ -134,6 +134,9 @@ resolved      : &lt;none&gt;
 <span class="c">Rule #1 enabled.</span>
 <span class="p">[arthas@2371]$</span> mock --remove 2
 <span class="c">Rule #2 removed.</span></pre>
+  <p>重复下发不会堆规则，每次安装都回一行结果：<code>added</code> / <code>already exists (... id kept)</code>
+  / <code>replaced (... action updated)</code> / <code>cleared N previous rule(s) ... catch-all</code>。同一条 <code>--when</code>
+  只差写法（多空格、<code>startswith</code> 与 <code>startsWith</code>）也按同一条处理，脚本重跑是幂等的。</p>
   <div class="note">
     以上为真实 attach 抓取（<code>mvn verify</code> 制品运行）。两条规则并存；traceId 都不匹配时方法体原样执行。
   </div>

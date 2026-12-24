@@ -840,8 +840,72 @@ class ArthasBootIntegrationIT {
         }
     }
 
-    /** 从 --list 输出里取出某条规则的 id，例如 "#12 ...TraceTarget#value[rule 1/2] ..."。 */
-    private static long ruleIdFrom(String output, String ruleMarker) {
+    @Test
+    @DisplayName("重复规则检测（真实 attach）：同条件重复装只留一条，换动作是 replaced，兜底规则会清理旧规则")
+    void artifactRegressionShouldReportDuplicateRules() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-dup-rule-");
+        Path tempDir = artifact.tempDir;
+        Process springBootProcess = null;
+        try {
+            int appPort = findFreePort();
+            springBootProcess = launchSpringBootProxyTargetApp(artifact.moduleDir,
+                    tempDir.resolve("dup-rule-app.log"), appPort);
+            String targetPid = processId(springBootProcess);
+            waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/sample"), "sample", Duration.ofSeconds(40));
+
+            URL traceAUrl = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=aaaa-1");
+            int telnetPort = findFreePort();
+            ProcessResult optionsResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "options strict false",
+                    tempDir.resolve("dup-rule-options.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, optionsResult.exitCode,
+                    () -> "关闭 strict 模式失败，输出:\n" + optionsResult.output);
+
+            String traceTarget = ArthasSpringBootProxyTargetApp.TraceTarget.class.getName();
+            String rule = "mock " + traceTarget + " value --trace-id --when '#traceId.startsWith(\"aaaa\")'";
+            ProcessResult installResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid,
+                    rule + " -a '#this.returnObj=new java.lang.String(\"case-aaaa\")';"
+                            + rule + " -a '#this.returnObj=new java.lang.String(\"case-aaaa\")';"
+                            + "mock --list;"
+                            + rule + " -a '#this.returnObj=new java.lang.String(\"case-aaaa-2\")';"
+                            + "mock --list;"
+                            + "mock " + traceTarget + " value -a '#this.returnObj=new java.lang.String(\"fallback\")';"
+                            + "mock --list",
+                    tempDir.resolve("dup-rule-install.log"), Duration.ofSeconds(120));
+            Assertions.assertEquals(0, installResult.exitCode,
+                    () -> "查重用例执行失败，输出:\n" + installResult.output);
+
+            String output = installResult.output;
+            Assertions.assertTrue(output.contains("added") && output.contains("already exists"),
+                    () -> "重复安装同一条件应提示 already exists，实际输出:\n" + output);
+            Assertions.assertTrue(output.contains("replaced") && output.contains("action updated"),
+                    () -> "同条件换动作应提示 replaced，实际输出:\n" + output);
+            Assertions.assertTrue(output.contains("cleared 1 previous rule"),
+                    () -> "兜底规则应提示清掉旧规则，实际输出:\n" + output);
+            int listStart = output.lastIndexOf("Active mocks:");
+            Assertions.assertTrue(listStart > 0, () -> "--list 应该有规则输出，实际输出:\n" + output);
+            String fallbackList = output.substring(listStart);
+            long fallbackRuleCount = fallbackList.lines().filter(line -> RULE_ID_PATTERN.matcher(line).find()).count();
+            Assertions.assertEquals(1, fallbackRuleCount,
+                    () -> "兜底规则装完后该方法应只剩一条规则，实际输出:\n" + fallbackList);
+            Assertions.assertFalse(fallbackList.contains("rule 1/2"),
+                    () -> "兜底规则装完后不应残留两条规则，实际输出:\n" + fallbackList);
+            Assertions.assertTrue(waitForHttpText(traceAUrl, "fallback", Duration.ofSeconds(20))
+                    .contains("fallback"), "兜底规则应接管该方法的返回值");
+
+            ProcessResult stopResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "mock --clear-all;stop", tempDir.resolve("dup-rule-stop.log"),
+                    Duration.ofSeconds(60));
+            Assertions.assertEquals(0, stopResult.exitCode,
+                    () -> "stop 命令执行失败，输出:\n" + stopResult.output);
+        } finally {
+            destroyProcess(springBootProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
+    /** 从 --list 输出里取出某条规则的 id，例如 "#12 ...TraceTarget#value[rule 1/2] ..."。 */    private static long ruleIdFrom(String output, String ruleMarker) {
         for (String line : output.split("\n")) {
             int index = line.indexOf(ruleMarker);
             if (index < 0) {

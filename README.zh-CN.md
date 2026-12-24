@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#环境要求)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#环境要求)
-[![测试](https://img.shields.io/badge/tests-56%20%E5%8D%95%E6%B5%8B%20%2B%2014%20%E9%9B%86%E6%88%90%20%2B%2018%20py-brightgreen.svg)](#回归测试)
+[![测试](https://img.shields.io/badge/tests-58%20%E5%8D%95%E6%B5%8B%20%2B%2016%20%E9%9B%86%E6%88%90%20%2B%2020%20py-brightgreen.svg)](#回归测试)
 [![English](https://img.shields.io/badge/README-English-blue.svg)](README.md)
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
@@ -12,7 +12,7 @@
 - **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。表达式里可用 `#traceId`（**默认关闭**，某条规则加 `--trace-id` 才解析，不影响其它规则性能），来源自动适配 **SLF4J MDC**、**OpenTelemetry**、**SkyWalking**。
 - **`springboot`**：把 Arthas 的 HTTP 控制台通过 Spring MVC 应用自己的端口代理出来，可选 AES 加密；路由可运行时列出 / 撤销，且不会静默覆盖应用自己的映射。
 
-交付物只有一个 jar：`arthas-plugin-0.0.6.jar`，作用是**增强官方 `arthas-core.jar`**。
+交付物只有一个 jar：`arthas-plugin-0.0.7.jar`，作用是**增强官方 `arthas-core.jar`**。
 
 > English version: [README.md](README.md) · **文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html>** · **可运行的演示工程：[`demo/springboot-demo`](demo/springboot-demo)**
 
@@ -42,7 +42,7 @@
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. 执行增强包（替换 arthas-core.jar，原文件备份为 arthas-core.jar.bak）
-java -jar /path/to/arthas-plugin-0.0.6.jar
+java -jar /path/to/arthas-plugin-0.0.7.jar
 
 # 3. 照常启动 Arthas，attach 到你的应用
 ./as.sh          # 或 java -jar arthas-boot.jar
@@ -263,6 +263,27 @@ curl localhost:8080/order/1                            # -> Order("trace=")
 规则可以多次写入：**同一条 `--when` 再写一次是替换**，不同条件则累积。**不带 `--when` 重新 mock 会重置该方法**，
 只保留一条默认规则 —— 这样保持了"最后一次 mock 覆盖之前"的老语义。
 
+重复写入不会悄悄堆规则，每次安装都会回一行结果，四种情况一眼能分开：
+
+```text
+Rule #1 added (method now has 1 rule).
+Rule #1 already exists (same --when, identical action, id kept) (method now has 1 rule).
+Rule #1 replaced (same --when, action updated) (method now has 1 rule).
+Rule #7 added (method now has 1 rule); cleared 2 previous rule(s) of this method, because no --when means catch-all.
+```
+
+判定规则：
+
+| 情况 | 行为 | 回显 |
+| --- | --- | --- |
+| 条件与动作都一样 | 不新增，沿用原 id（脚本重跑安全） | `already exists (... id kept)` |
+| 条件一样、动作不同 | 替换这条，id 不变 | `replaced (... action updated)` |
+| 只差写法（多空格、`startswith`/`startsWith`、`#traceId`/`#this.traceId`） | 归一化后视为同一条 | `replaced (same --when after normalization, ...)` |
+| 不带 `--when` 的兜底规则 | 清掉该方法的其它规则 | `cleared N previous rule(s) ... catch-all` |
+
+所以"同一个脚本跑两遍"是幂等的；想同时存在两个效果，就给它们不同的 `--when`。想看当前到底有几条，
+`mock --list` 每行都带 id，`mock --remove <id>` 可以逐条删。
+
 ### 四、任何条件都行，traceId 只是最常用的一种
 
 
@@ -411,7 +432,7 @@ mvn -pl arthas-plugin test      # 单测
 mvn -pl arthas-plugin verify    # 制品级集成测试（真实 arthas-bin、真实 attach、真实 HTTP）
 ```
 
-当前规模：**57 个单测 + 15 个集成测试 + 20 个 Python 契约测试**，全部通过。
+当前规模：**58 个单测 + 16 个集成测试 + 20 个 Python 契约测试**，全部通过。
 
 ```bash
 python3 tools/python-mock/test_arthas_http_client.py -v   # HTTP 客户端契约测试（20 个）
@@ -454,7 +475,7 @@ GitHub Actions 分三层跑，且**集成测试与 Python 客户端回归用的�
 1. `build` job：`mvn clean package`（含单测）→ 产出 `arthas-plugin-*.jar` + sha256，上传为 artifact；
 2. `integration-test` job：下载上一步的 jar → 放进 `arthas-plugin/target/` → 重算并比对 sha256 →
    `test-compile` + `failsafe:integration-test`（真实增强 `arthas-core.jar`、真实 attach、真实 HTTP 断言）→
-   解析 `failsafe-reports` 并**强制校验至少 15 个用例、0 失败 0 跳过**，报告作为 artifact 上传；
+   解析 `failsafe-reports` 并**强制校验至少 16 个用例、0 失败 0 跳过**，报告作为 artifact 上传；
 3. `python-mock` job：拿上一步的 jar 制品，跑 20 个客户端契约测试 + 客户端端到端（真实 attach、真实注入路由、真实下发规则并断言）；
 4. `release` job 依赖以上 job 全部成功才会发布。
 

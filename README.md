@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#requirements)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#requirements)
-[![Tests](https://img.shields.io/badge/tests-57%20unit%20%2B%2015%20integration%20%2B%2020%20py-brightgreen.svg)](#regression-tests)
+[![Tests](https://img.shields.io/badge/tests-58%20unit%20%2B%2016%20integration%20%2B%2020%20py-brightgreen.svg)](#regression-tests)
 [![中文](https://img.shields.io/badge/README-中文-red.svg)](README.zh-CN.md)
 
 An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](https://github.com/alibaba/arthas):
@@ -12,7 +12,7 @@ An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](ht
 - **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method. Expressions can use `#traceId` (**off by default** — one rule opts in with `--trace-id`, other rules pay nothing); the source is auto-detected from **SLF4J MDC**, **OpenTelemetry** or **SkyWalking**.
 - **`springboot`** — expose the Arthas HTTP console through your Spring MVC app's own port, optionally AES-encrypted. Routes can be listed and removed at runtime, and never silently override your own mappings.
 
-The deliverable is a single jar, `arthas-plugin-0.0.6.jar`, which **patches the official `arthas-core.jar`**.
+The deliverable is a single jar, `arthas-plugin-0.0.7.jar`, which **patches the official `arthas-core.jar`**.
 
 > 中文说明：[README.zh-CN.md](README.zh-CN.md) · **Docs site: <https://ly1806620741.github.io/arthas-plugin/>** · **Runnable demo: [`demo/springboot-demo`](demo/springboot-demo)**
 
@@ -42,7 +42,7 @@ The deliverable is a single jar, `arthas-plugin-0.0.6.jar`, which **patches the 
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. Patch it (arthas-core.jar is replaced, the original is kept as arthas-core.jar.bak)
-java -jar /path/to/arthas-plugin-0.0.6.jar
+java -jar /path/to/arthas-plugin-0.0.7.jar
 
 # 3. Attach as usual
 ./as.sh              # or: java -jar arthas-boot.jar
@@ -265,6 +265,24 @@ curl localhost:8080/order/1                            # -> Order("trace=")
 Rules can be written repeatedly: **the same `--when` replaces the earlier rule**, different conditions accumulate.
 **Mocking again without `--when` resets the method** to a single fallback rule, keeping the "last mock wins" behaviour.
 
+Re-installing never silently piles up duplicate rules: every install prints one line saying what happened.
+
+```text
+Rule #1 added (method now has 1 rule).
+Rule #1 already exists (same --when, identical action, id kept) (method now has 1 rule).
+Rule #1 replaced (same --when, action updated) (method now has 1 rule).
+Rule #7 added (method now has 1 rule); cleared 2 previous rule(s) of this method, because no --when means catch-all.
+```
+
+| Case | What happens | Output |
+| --- | --- | --- |
+| Same condition, same action | nothing new, the id is kept | `already exists (... id kept)` |
+| Same condition, different action | that rule is replaced, id unchanged | `replaced (... action updated)` |
+| Only formatting differs (`startswith` vs `startsWith`, extra spaces, `#traceId` vs `#this.traceId`) | treated as the same rule | `replaced (same --when after normalization, ...)` |
+| No `--when` (fallback) | clears the other rules of that method | `cleared N previous rule(s) ... catch-all` |
+
+So running the same script twice is idempotent; if you want two effects at once, give them different `--when` values.
+
 ### 4. Any condition works, traceId is just the most common one
 , trace is just the common one
 
@@ -420,7 +438,7 @@ mvn -pl arthas-plugin test      # unit tests
 mvn -pl arthas-plugin verify    # artifact-level integration tests (real arthas-bin, real attach, real HTTP)
 ```
 
-Current size: **57 unit tests + 15 integration tests + 20 Python contract tests**, all green.
+Current size: **58 unit tests + 16 integration tests + 20 Python contract tests**, all green.
 
 ```bash
 python3 tools/python-mock/test_arthas_http_client.py -v   # 20 contract tests for the HTTP client

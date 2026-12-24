@@ -95,7 +95,7 @@
 unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
 
 <span class="o"># 2. patch arthas-core.jar (original kept as arthas-core.jar.bak)</span>
-java -jar /path/to/arthas-plugin-0.0.6.jar
+java -jar /path/to/arthas-plugin-0.0.7.jar
 
 <span class="o"># 3. attach as usual, then disable strict mode for OGNL</span>
 ./as.sh
@@ -138,6 +138,10 @@ resolved      : &lt;none&gt;
 <span class="c">Rule #1 enabled.</span>
 <span class="p">[arthas@2371]$</span> mock --remove 2
 <span class="c">Rule #2 removed.</span></pre>
+  <p>Re-installing never piles up rules: each install answers with one line — <code>added</code>,
+  <code>already exists (... id kept)</code>, <code>replaced (... action updated)</code>, or
+  <code>cleared N previous rule(s) ... catch-all</code>. The same <code>--when</code> written with different
+  formatting (<code>startswith</code> vs <code>startsWith</code>, extra spaces) counts as the same rule, so scripts are idempotent.</p>
   <div class="note">
     Captured from a real attach (<code>mvn verify</code> artifact run). Both rules coexist;
     requests whose trace id matches neither condition execute the original method body untouched.
