@@ -1236,7 +1236,8 @@ class ArthasBootIntegrationIT {
                     "mock --serve-off", tempDir.resolve("serve-wf-off.log"), Duration.ofSeconds(90));
             Assertions.assertTrue(offResult.output.contains("Removed 1 console route(s)."),
                     () -> "--serve-off 未全量撤销:\n" + offResult.output);
-            Assertions.assertEquals(404, httpStatus(new URL("http://127.0.0.1:" + appPort + route + "api")),
+            Assertions.assertEquals(404, httpStatus(new URL("http://127.0.0.1:" + appPort
+                            + route.replace("/**", "") + "/api")),
                     "撤销后 WebFlux 应用端口不应再暴露控制台");
         } finally {
             destroyProcess(appProcess);
