@@ -12,7 +12,7 @@
 - **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。表达式里可用 `#traceId`（**默认关闭**，某条规则加 `--trace-id` 才解析，不影响其它规则性能），来源自动适配 **SLF4J MDC**、**OpenTelemetry**、**SkyWalking**。
 - **`mock --serve`**：把 Arthas 的 HTTP 控制台通过 **Spring MVC 或 WebFlux** 应用自己的端口暴露出来，可选 AES 加密；路由可运行时列出 / 撤销，Arthas 退出时自动复原，且不会静默覆盖应用自己的映射。
 
-交付物只有一个 jar：`arthas-plugin-0.1.3.jar`，作用是**增强官方 `arthas-core.jar`**。
+交付物只有一个 jar：`arthas-plugin-0.1.4.jar`，作用是**增强官方 `arthas-core.jar`**。
 
 > English version: [README.md](README.md) · **文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html>** · **可运行的演示工程：[`demo/springboot-demo`](demo/springboot-demo)（MVC）、[`demo/webflux-demo`](demo/webflux-demo)（响应式）**
 
@@ -42,7 +42,7 @@
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. 执行增强包（替换 arthas-core.jar，原文件备份为 arthas-core.jar.bak）
-java -jar /path/to/arthas-plugin-0.1.3.jar
+java -jar /path/to/arthas-plugin-0.1.4.jar
 
 # 3. 照常启动 Arthas，attach 到你的应用
 ./as.sh          # 或 java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ java -jar /path/to/arthas-plugin-0.1.3.jar
 
 ```text
 version        4.1.7
-plugin_version 0.1.3 (2026-12-24 14:05:11 +08:00)
+plugin_version 0.1.4 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` 走 OGNL 求值，先关掉 strict（每个会话关一次即可）：
@@ -60,6 +60,16 @@ plugin_version 0.1.3 (2026-12-24 14:05:11 +08:00)
 ```text
 options strict false
 ```
+
+### 原理：Spy 式桥接，业务侧看不到 Arthas
+
+增强后的方法只多出对 `io.github.ly1806620741.arthas.bridge.MockBridge` 的调用。插件把 `bridge` 包（`MockBridge` + `MockResult`，两个零依赖类，几 KB）单独打成一个小 jar 追加到 **bootstrap** classpath，所以任何类加载器都能看见它；OGNL 求值、规则表等实现类仍留在 Arthas 自己的 `ArthasClassloader` 里，应用的类加载器一个都看不到：
+
+```text
+应用类 ──直接调用──▶ MockBridge (bootstrap) ──反射──▶ MockCommand.OgnlMockAdvice (Arthas 加载器)
+```
+
+好处很直接：不再往系统 ClassLoader 追加任何 Arthas 类，fat jar / Spring Boot 应用不会出现"两份 Jackson"导致的 `VerifyError`；`-b / -a / -e / -j / -w / -c` 的行为完全不变。
 
 ### 只想快点用：按目标选命令
 
@@ -518,7 +528,7 @@ client.clear_all()                # 清掉规则，行为回到真实逻辑
 断言、`mock --serve-off`、断言 404 —— 一条命令即可：
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.3.jar
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.4.jar
 ```
 
 加密路由就是同一个客户端带上 key/iv：
@@ -589,7 +599,8 @@ GitHub Actions 分三层跑，且**集成测试与 Python 客户端回归用的�
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| `VerifyError: Bad return type` / `IllegalAccessError ... loader 'app'` | 插件早期把整包 `arthas-core.jar`（含未重定位 Jackson）追加到系统 ClassLoader，fat jar 下 Jackson 被加载两份 | 0.1.3 起只追加剥掉 `com/fasterxml/**` 的副本；多个加载器加载同名类时用 `-c <hash>` 锁定 |
+| `NoClassDefFoundError: io/github/ly1806620741/arthas/bridge/MockBridge` | 桥接类没进 bootstrap（应用自己的加载器看不到它） | 0.1.4 起会自动把只有两个类的 bridge jar 追加到 bootstrap；确认 Arthas 有 attach 权限，`unzip -l arthas-core.jar | grep bridge/` 能看到 `MockBridge.class` |
+| `VerifyError: Bad return type` / `IllegalAccessError ... loader 'app'` | 0.1.3 及更早会往系统 ClassLoader 追加 `arthas-core.jar` 的副本（含未重定位 Jackson），fat jar 下 Jackson 被加载两份 | 0.1.4 起已改为 Spy 式桥接：业务侧只看到 `bridge` 包里两个零依赖类，不再追加任何 Arthas 类，此问题不再出现 |
 | `mock requires \`options strict false\` ...` | Arthas 默认开启 strict | 先执行 `options strict false` |
 | `No class matched: xxx` | 类名不对 / 类还没加载 / 正则没转义 | 用 `sc xxx` 确认真实类名 |
 | `No method matched: xxx` | 方法名不对，或方法是 `abstract` / `native` / 构造器 | 用 `sm com.demo.Foo bar` 确认方法 |

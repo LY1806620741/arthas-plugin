@@ -1061,10 +1061,11 @@ class ArthasBootIntegrationIT {
             traceTrigger.join();
             Assertions.assertEquals(0, traceResult.exitCode,
                     () -> "trace 在同一会话中执行失败，输出:\n" + traceResult.output);
-            Assertions.assertTrue(traceResult.output.contains("OgnlMockAdvice:invoke()"),
-                    () -> "trace 调用树里没有 mock advice，说明两套增强互相覆盖:\n" + traceResult.output);
-            Assertions.assertTrue(traceResult.output.contains("OgnlMockAdvice:complete()"),
-                    () -> "trace 调用树里没有 mock 的出口 advice:\n" + traceResult.output);
+            // 增强后的业务方法只调 bridge（bootstrap 上那两个类），所以调用树里出现的是 MockBridge
+            Assertions.assertTrue(traceResult.output.contains("MockBridge:invoke()"),
+                    () -> "trace 调用树里没有 mock 的入口桥接，说明两套增强互相覆盖或桥接未装:\n" + traceResult.output);
+            Assertions.assertTrue(traceResult.output.contains("MockBridge:complete()"),
+                    () -> "trace 调用树里没有 mock 的出口桥接:\n" + traceResult.output);
 
             ProcessResult listResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, "mock --list",

@@ -34,9 +34,10 @@ mock demo.DemoApplication\$AnimalService load -j '{"@type":"demo.DemoApplication
 mock demo.DemoApplication\$AnimalService loadAll -j '{"@type":"demo.DemoApplication$AnimalResult","code":"MOCK","items":[{"@type":"demo.DemoApplication$Dog","name":"nested-dog","breed":"shiba"},{"@type":"demo.DemoApplication$Cat","name":"nested-cat","indoor":true}]}' -a '#this.returnObj=#json'
 ```
 
-> 注意 / Note: 早期版本用**可执行 fat jar**跑时，attach 之后首次加载的 Jackson 类会抛
-> `VerifyError: Bad return type`——插件把整个 `arthas-core.jar`（内含未重定位的 Jackson）追加到系统 ClassLoader，
-> fat jar 里 Jackson 就被两个加载器各加载一份。0.1.3 起追加的是剥离了 `com/fasterxml/**` 的副本，已实测不再复现；
+> 注意 / Note: 0.1.3 及更早，用**可执行 fat jar** 跑这段示例时，attach 后首次用到 Jackson 会抛
+> `VerifyError: Bad return type` —— 旧实现把整个 `arthas-core.jar`（内含未重定位的 Jackson）追加到系统 ClassLoader，
+> fat jar 里 Jackson 就被两个加载器各加载一份。0.1.4 起改成 Spy 式桥接（只把 `bridge` 包两个类放上 bootstrap），
+> 不再追加任何 Arthas 类，`@type` 嵌套用例在 fat jar 下实测 0 处链接错误；详见根目录 README 的"原理"一节。
 > 若业务里确实存在多个 ClassLoader 加载同名类，用 `-c <classloader hash>` 锁目标加载器
 > （hash 来自 `sc -d <class> | grep classLoaderHash`）。
 

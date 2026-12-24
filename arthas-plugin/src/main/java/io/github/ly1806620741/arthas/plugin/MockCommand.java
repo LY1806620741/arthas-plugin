@@ -1,16 +1,6 @@
 package io.github.ly1806620741.arthas.plugin;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
-import java.util.Enumeration;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
-import java.util.zip.ZipOutputStream;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -123,7 +113,6 @@ public class MockCommand extends AnnotatedCommand {
     private String hashCode;
     private String classLoaderClass;
     private static final List<Class<?>> mockClass = new ArrayList<>();
-    private static final AtomicBoolean APPENDED_TO_SYSTEM_CLASSLOADER = new AtomicBoolean(false);
     private static final String SPRING_CGLIB_MARKER = "$$EnhancerBySpringCGLIB$$";
     private static final String SPRING_CGLIB_MARKER_ALT = "$$SpringCGLIB$$";
     private static final String CGLIB_MARKER = "$$EnhancerByCGLIB$$";
@@ -383,7 +372,8 @@ public class MockCommand extends AnnotatedCommand {
         int lock = session.getLock();
         try {
             Instrumentation inst = session.getInstrumentation();
-            Class<?> runtimeAdviceClass = ensureAdviceClassesVisible(inst);
+            MockBridgeAccess.ensureInstalled(inst);
+            Class<?> runtimeAdviceClass = OgnlMockAdvice.class;
 
             if (traceIdKey != null && !traceIdKey.trim().isEmpty()) {
                 TraceVariableResolver.setPreferredMdcKey(traceIdKey);
@@ -790,87 +780,6 @@ public class MockCommand extends AnnotatedCommand {
         return superClass != null && superClass != Object.class ? superClass : clazz;
     }
 
-    /**
-     * 往系统 ClassLoader 追加的必须是"去掉冲突包"的副本。
-     *
-     * <p>{@code arthas-core.jar} 里带着未重定位的 Jackson（{@code com/fasterxml/**}）。整包追加后，
-     * Spring Boot fat jar 应用里 Jackson 会被两个 ClassLoader 各加载一份：应用自身（BOOT-INF/lib，
-     * LaunchedURLClassLoader）和系统 ClassLoader（父加载器，父优先），于是 {@code VerifyError: Bad return type}
-     * 或 {@code IllegalAccessError: ... is in unnamed module of loader 'app'}。这里生成一份不含
-     * {@code com/fasterxml/**} 的临时副本再追加，只让插件需要的类对业务类可见。</p>
-     */
-    private static File buildAdviceJar(File sourceJar) throws IOException {
-        File filtered = adviceJarCacheFile(sourceJar);
-        if (filtered.isFile() && filtered.length() > 0) {
-            return filtered;
-        }
-        File target = File.createTempFile(filtered.getName() + ".", ".tmp");
-        try (ZipFile zipFile = new ZipFile(sourceJar);
-                ZipOutputStream out = new ZipOutputStream(new FileOutputStream(target))) {
-            Enumeration<? extends ZipEntry> entries = zipFile.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry entry = entries.nextElement();
-                String name = entry.getName();
-                if (name.startsWith("com/fasterxml/") || name.startsWith("org/fife/")
-                        || name.startsWith("io/termd/") || name.startsWith("one/profiler/")) {
-                    continue;
-                }
-                if (entry.isDirectory()) {
-                    continue;
-                }
-                ZipEntry copy = new ZipEntry(name);
-                out.putNextEntry(copy);
-                try (InputStream in = zipFile.getInputStream(entry)) {
-                    copyStream(in, out);
-                }
-                out.closeEntry();
-            }
-        }
-        if (filtered.exists() && !filtered.delete()) {
-            logger.debug("Failed to replace cached advice jar {}", filtered);
-        }
-        Files.move(target.toPath(), filtered.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        return filtered;
-    }
-
-    private static File adviceJarCacheFile(File sourceJar) {
-        String tmpDir = System.getProperty("java.io.tmpdir");
-        return new File(tmpDir, "arthas-plugin-advice-" + sourceJar.getName() + "-" + sourceJar.length() + "-"
-                + sourceJar.lastModified() + ".jar");
-    }
-
-    private static void copyStream(InputStream in, OutputStream out) throws IOException {
-        byte[] buffer = new byte[8192];
-        int read;
-        while ((read = in.read(buffer)) != -1) {
-            out.write(buffer, 0, read);
-        }
-    }
-
-    private static Class<?> ensureAdviceClassesVisible(Instrumentation instrumentation) {
-        try {
-            if (APPENDED_TO_SYSTEM_CLASSLOADER.compareAndSet(false, true)) {
-                CodeSource codeSource = MockCommand.class.getProtectionDomain().getCodeSource();
-                if (codeSource == null) {
-                    return OgnlMockAdvice.class;
-                }
-                File currentJar = new File(codeSource.getLocation().toURI().getSchemeSpecificPart());
-                if (currentJar.isFile()) {
-                    instrumentation.appendToSystemClassLoaderSearch(new JarFile(buildAdviceJar(currentJar)));
-                }
-            }
-            try {
-                return Class.forName(OgnlMockAdvice.class.getName(), true, ClassLoader.getSystemClassLoader());
-            } catch (ClassNotFoundException e) {
-                return OgnlMockAdvice.class;
-            }
-        } catch (Exception e) {
-            logger.warn("Failed to append mock command jar to system classloader search.", e);
-            APPENDED_TO_SYSTEM_CLASSLOADER.set(false);
-            return OgnlMockAdvice.class;
-        }
-    }
-
     private static java.util.List<String> putRuntimeMocks(Class<?> runtimeAdviceClass, Class<?> targetClass,
             Set<String> matchedMethods, MockCommand mockCommand) throws ReflectiveOperationException {
         java.util.List<String> summaries = new java.util.ArrayList<>();
@@ -941,7 +850,7 @@ public class MockCommand extends AnnotatedCommand {
 
     private void clearMock(Instrumentation inst) {
         Set<Class<?>> classes = SearchUtils.searchClass(inst, SearchUtils.classNameMatcher(classPattern, isRegEx));
-        Class<?> runtimeAdviceClass = ensureAdviceClassesVisible(inst);
+        Class<?> runtimeAdviceClass = OgnlMockAdvice.class;
         for (Class<?> clazz : classes) {
             restoreMockedClass(inst, runtimeAdviceClass, clazz, "clear");
             mockClass.remove(clazz);
@@ -949,7 +858,7 @@ public class MockCommand extends AnnotatedCommand {
     }
 
     private void clearAllMocks(Instrumentation inst) {
-        Class<?> runtimeAdviceClass = ensureAdviceClassesVisible(inst);
+        Class<?> runtimeAdviceClass = OgnlMockAdvice.class;
         for (Class<?> className : new ArrayList<>(mockClass)) {
             Set<Class<?>> classes = SearchUtils.searchClass(inst,
                     SearchUtils.classNameMatcher(className.getName(), false));
@@ -1198,13 +1107,30 @@ public class MockCommand extends AnnotatedCommand {
             return all;
         }
 
-        public static boolean isSkipped(OgnlContext ognlContext) {
+        /** bridge 约定：{@code isSkipped(Object)}，参数是 {@link #invoke} 返回的上下文。 */
+        public static boolean isSkipped(Object context) {
+            OgnlContext ognlContext = asContext(context);
             return ognlContext != null && Boolean.TRUE.equals(ognlContext.skip);
         }
 
-        public static Completion complete(OgnlContext ognlContext, Class<?> clazz, Object returned, Throwable thrown) {
+        /** bridge 约定：{@code getThrowExp(Object)}，供 mock -e 在入口处直接抛出。 */
+        public static Throwable getThrowExp(Object context) {
+            OgnlContext ognlContext = asContext(context);
+            return ognlContext == null ? null : ognlContext.getThrowExp();
+        }
+
+        private static OgnlContext asContext(Object context) {
+            return context instanceof OgnlContext ? (OgnlContext) context : null;
+        }
+
+        /**
+         * bridge 约定：{@code complete(Object,Class,Object,Throwable)} 返回
+         * {@code Object[]{最终返回值, 待抛异常}}，由 bootstrap 侧的 {@code MockResult} 组装。
+         */
+        public static Object[] complete(Object context, Class<?> clazz, Object returned, Throwable thrown) {
+            OgnlContext ognlContext = asContext(context);
             if (ognlContext == null) {
-                return new Completion(returned, thrown);
+                return new Object[] { returned, thrown };
             }
 
             ognlContext.setOriginReturnObj(returned);
@@ -1225,7 +1151,7 @@ public class MockCommand extends AnnotatedCommand {
             if (ognlContext.getThrowExp() != null) {
                 finalThrowable = ognlContext.getThrowExp();
             }
-            return new Completion(finalReturn, finalThrowable);
+            return new Object[] { finalReturn, finalThrowable };
         }
 
         public static OgnlContext invoke(Object target,
@@ -1750,24 +1676,6 @@ public class MockCommand extends AnnotatedCommand {
                 this.previousGlobalStrict = previousGlobalStrict;
                 this.previousOgnlStrict = previousOgnlStrict;
                 this.ognlFieldAccessible = ognlFieldAccessible;
-            }
-        }
-
-        public static final class Completion {
-            private final Object returnValue;
-            private final Throwable throwable;
-
-            private Completion(Object returnValue, Throwable throwable) {
-                this.returnValue = returnValue;
-                this.throwable = throwable;
-            }
-
-            public Object getReturnValue() {
-                return returnValue;
-            }
-
-            public Throwable getThrowable() {
-                return throwable;
             }
         }
 

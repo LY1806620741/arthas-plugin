@@ -12,7 +12,7 @@ An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](ht
 - **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method. Expressions can use `#traceId` (**off by default** — one rule opts in with `--trace-id`, other rules pay nothing); the source is auto-detected from **SLF4J MDC**, **OpenTelemetry** or **SkyWalking**.
 - **`mock --serve`** — expose the Arthas HTTP console through your **Spring MVC or WebFlux** app's own port, optionally AES-encrypted. Routes are listed and withdrawn at runtime, are restored when Arthas exits, and never silently override your own mappings.
 
-The deliverable is a single jar, `arthas-plugin-0.1.3.jar`, which **patches the official `arthas-core.jar`**.
+The deliverable is a single jar, `arthas-plugin-0.1.4.jar`, which **patches the official `arthas-core.jar`**.
 
 > 中文说明：[README.zh-CN.md](README.zh-CN.md) · **Docs site: <https://ly1806620741.github.io/arthas-plugin/>** · **Runnable demos: [`demo/springboot-demo`](demo/springboot-demo) (MVC) and [`demo/webflux-demo`](demo/webflux-demo) (reactive)**
 
@@ -42,7 +42,7 @@ The deliverable is a single jar, `arthas-plugin-0.1.3.jar`, which **patches the 
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. Patch it (arthas-core.jar is replaced, the original is kept as arthas-core.jar.bak)
-java -jar /path/to/arthas-plugin-0.1.3.jar
+java -jar /path/to/arthas-plugin-0.1.4.jar
 
 # 3. Attach as usual
 ./as.sh              # or: java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ Check the banner — a non-empty `plugin_version` means the patch is live:
 
 ```text
 version        4.1.7
-plugin_version 0.1.3 (2026-12-24 14:05:11 +08:00)
+plugin_version 0.1.4 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` evaluates OGNL, so turn strict mode off once per session:
@@ -60,6 +60,16 @@ plugin_version 0.1.3 (2026-12-24 14:05:11 +08:00)
 ```text
 options strict false
 ```
+
+### How it works: a Spy-style bridge
+
+A mocked method only gains a call to `io.github.ly1806620741.arthas.bridge.MockBridge`. The plugin packs the `bridge` package (`MockBridge` + `MockResult`, two dependency-free classes, a few KB) into a tiny jar and appends it to the **bootstrap** classpath, so every classloader can see it. OGNL evaluation and the rule table stay in Arthas' own `ArthasClassloader`, invisible to the application:
+
+```text
+app class ──direct call──▶ MockBridge (bootstrap) ──reflection──▶ MockCommand.OgnlMockAdvice (Arthas loader)
+```
+
+That means no Arthas class is ever appended to the system classloader, so a fat jar / Spring Boot app can no longer end up with two copies of Jackson and throw `VerifyError`. `-b / -a / -e / -j / -w / -c` behave exactly as before.
 
 ### Pick a command by goal
 
@@ -530,7 +540,7 @@ chain — start app, attach, `mock --serve`, install rules, assert per trace id,
 command:
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.3.jar
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.4.jar
 ```
 
 The encrypted route is the same client with key/iv:
@@ -603,7 +613,8 @@ GitHub Actions runs three layers, and **the integration stage uses the built jar
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `VerifyError: Bad return type` / `IllegalAccessError ... loader 'app'` | Older builds appended the whole `arthas-core.jar` (which ships unrelocated Jackson) to the system classloader, so a fat jar ended up with two copies of Jackson | Since 0.1.3 only a copy with `com/fasterxml/**` stripped is appended; pin `-c <hash>` when one class name has several classloaders |
+| `NoClassDefFoundError: io/github/ly1806620741/arthas/bridge/MockBridge` | The bridge classes never reached bootstrap, so the application classloader cannot see them | Since 0.1.4 the plugin appends a tiny bridge-only jar to bootstrap automatically; check that Arthas may attach and that `unzip -l arthas-core.jar | grep bridge/` lists `MockBridge.class` |
+| `VerifyError: Bad return type` / `IllegalAccessError ... loader 'app'` | Up to 0.1.3 a copy of `arthas-core.jar` (unrelocated Jackson included) was appended to the system classloader, so a fat jar ended up with two copies of Jackson | 0.1.4 switched to a Spy-style bridge: the application only sees two zero-dependency classes in `bridge`, no Arthas class is appended at all, so this cannot happen any more |
 | `mock requires \`options strict false\` ...` | Arthas starts with strict mode on | Run `options strict false` |
 | `No class matched: xxx` | Wrong class name, class not loaded, unescaped regex | Confirm with `sc xxx` |
 | `No method matched: xxx` | Wrong method name, or `abstract` / `native` / constructor | Confirm with `sm com.demo.Foo bar` |

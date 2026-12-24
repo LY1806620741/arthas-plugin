@@ -24,6 +24,7 @@ Steps:
 """
 
 import argparse
+import re
 import os
 import sys
 
@@ -40,6 +41,19 @@ ENC_CONSOLE_ROUTE = "/diag/**"
 ENC_CONSOLE_PREFIX = "/diag"
 KEY, IV = "demo-key", "0123456789abcdef"
 TARGET = "demo.DemoApplication$OrderService"
+ANIMAL_TARGET = "demo.DemoApplication$AnimalService"
+DOG_JSON = '{"@type":"demo.DemoApplication$Dog","name":"lucky","breed":"corgi"}'
+ANIMAL_RESULT_JSON = ('{"@type":"demo.DemoApplication$AnimalResult","code":"MOCK","items":['
+                      '{"@type":"demo.DemoApplication$Dog","name":"nested-dog","breed":"shiba"},'
+                      '{"@type":"demo.DemoApplication$Cat","name":"nested-cat","indoor":true}]}')
+
+
+def read_app_log():
+    try:
+        with open(os.path.join(CACHE, "client-app.log"), "r", encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
 
 
 def main(argv=None):
@@ -132,6 +146,38 @@ def main(argv=None):
               "already exists" in duplicate.text, duplicate.text.replace("\n", " "))
         check("重复下发后规则仍是 2 条", len(client.list_mocks()) == 2,
               " | ".join(client.list_mocks()))
+
+        step("4b. fat jar 下用 -j + @type 造对象（早期会因 Jackson 双加载报 500）")
+        first = client.install_mock(ANIMAL_TARGET, "load",
+                                    json_body=DOG_JSON, after="#this.returnObj=#json")
+        check("@type 单层规则装上了", "Mock installed." in first.text, first.text.replace("\n", " "))
+        status, body = http(app.url("/animal"))
+        check("/animal 返回我们注入的 Dog 而不是真实值",
+              status == 200 and "lucky" in body and "corgi" in body and "real-dog" not in body,
+              "status=%d body=%r" % (status, body.strip()))
+
+        second = client.install_mock(ANIMAL_TARGET, "loadAll", json_body=ANIMAL_RESULT_JSON,
+                                     after="#this.returnObj=#json")
+        check("@type 嵌套规则装上了", "Mock installed." in second.text, second.text.replace("\n", " "))
+        status, body = http(app.url("/animal/list"))
+        check("/animal/list 返回嵌套 Dog/Cat（容器元素都带 @type）",
+              status == 200 and "nested-dog" in body and "nested-cat" in body and "REAL" not in body,
+              "status=%d body=%r" % (status, body.strip()))
+
+        app_log = read_app_log()
+        for marker in ("VerifyError", "IllegalAccessError", "NoClassDefFoundError", "LinkageError"):
+            check("应用日志里没有 %s（桥接只暴露 bootstrap 上的两个类）" % marker, marker not in app_log,
+                  "%d 次出现" % app_log.count(marker))
+        check("应用看不到 arthas 的实现类（只有 bridge 包对外可见）",
+              "com/taobao/arthas/core/command/monitor200/MockCommand" not in app_log,
+              "MockCommand 不应出现在应用侧链接错误里")
+
+        for response in (first, second):
+            matched = re.search(r"Rule #(\d+)", response.text)
+            if matched:
+                client.exec("mock --remove " + matched.group(1))
+        check("4b 的两条规则已按 id 撤干净",
+              not any("AnimalService" in line for line in client.list_mocks()), "")
 
         step("5. 按规则 id 关闭 / 打开 / 删除整条规则（不重装）")
         rules = client.list_rules()

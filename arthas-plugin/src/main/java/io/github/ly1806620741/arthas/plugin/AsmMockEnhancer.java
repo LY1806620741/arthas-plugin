@@ -19,36 +19,40 @@ import com.alibaba.deps.org.objectweb.asm.Opcodes;
 import com.alibaba.deps.org.objectweb.asm.Type;
 import com.alibaba.deps.org.objectweb.asm.commons.AdviceAdapter;
 
-import io.github.ly1806620741.arthas.OgnlContext;
 
 final class AsmMockEnhancer {
 
     private static final Type OBJECT_TYPE = Type.getType(Object.class);
     private static final Type OBJECT_ARRAY_TYPE = Type.getType(Object[].class);
     private static final Type THROWABLE_TYPE = Type.getType(Throwable.class);
-    private static final Type OGNL_CONTEXT_TYPE = Type.getType(OgnlContext.class);
-    private static final Type COMPLETION_TYPE = Type.getType(MockCommand.OgnlMockAdvice.Completion.class);
     private static final Type CLASS_TYPE = Type.getType(Class.class);
     private static final Type STRING_TYPE = Type.getType(String.class);
-    private static final Type ADVICE_TYPE = Type.getType(MockCommand.OgnlMockAdvice.class);
+    /**
+     * 增强后的业务类只引用 bridge 包里这两个类（它们被追加到 bootstrap，任何加载器都看得见），
+     * 不直接引用 Arthas 侧的 advice，因此业务侧不会被动看到 Arthas 的实现类及其依赖。
+     */
+    private static final Type BRIDGE_TYPE = Type.getObjectType("io/github/ly1806620741/arthas/bridge/MockBridge");
+    private static final Type COMPLETION_TYPE = Type.getObjectType("io/github/ly1806620741/arthas/bridge/MockResult");
+    private static final Type ADVICE_TYPE = BRIDGE_TYPE;
 
     private static final com.alibaba.deps.org.objectweb.asm.commons.Method ADVICE_INVOKE_METHOD =
             new com.alibaba.deps.org.objectweb.asm.commons.Method(
                     "invoke",
-                    OGNL_CONTEXT_TYPE,
+                    OBJECT_TYPE,
                     new Type[] { OBJECT_TYPE, CLASS_TYPE, STRING_TYPE, OBJECT_ARRAY_TYPE, Type.BOOLEAN_TYPE });
     private static final com.alibaba.deps.org.objectweb.asm.commons.Method ADVICE_IS_SKIPPED_METHOD =
             new com.alibaba.deps.org.objectweb.asm.commons.Method("isSkipped", Type.BOOLEAN_TYPE,
-                    new Type[] { OGNL_CONTEXT_TYPE });
+                    new Type[] { OBJECT_TYPE });
     private static final com.alibaba.deps.org.objectweb.asm.commons.Method ADVICE_COMPLETE_METHOD =
             new com.alibaba.deps.org.objectweb.asm.commons.Method("complete", COMPLETION_TYPE,
-                    new Type[] { OGNL_CONTEXT_TYPE, CLASS_TYPE, OBJECT_TYPE, THROWABLE_TYPE });
+                    new Type[] { OBJECT_TYPE, CLASS_TYPE, OBJECT_TYPE, THROWABLE_TYPE });
     private static final com.alibaba.deps.org.objectweb.asm.commons.Method GET_RETURN_VALUE_METHOD =
-            new com.alibaba.deps.org.objectweb.asm.commons.Method("getReturnValue", OBJECT_TYPE, new Type[0]);
+            new com.alibaba.deps.org.objectweb.asm.commons.Method("getValue", OBJECT_TYPE, new Type[0]);
     private static final com.alibaba.deps.org.objectweb.asm.commons.Method GET_THROWABLE_METHOD =
             new com.alibaba.deps.org.objectweb.asm.commons.Method("getThrowable", THROWABLE_TYPE, new Type[0]);
     private static final com.alibaba.deps.org.objectweb.asm.commons.Method GET_THROW_EXP_METHOD =
-            new com.alibaba.deps.org.objectweb.asm.commons.Method("getThrowExp", THROWABLE_TYPE, new Type[0]);
+            new com.alibaba.deps.org.objectweb.asm.commons.Method("getThrowExp", THROWABLE_TYPE,
+                    new Type[] { OBJECT_TYPE });
 
     private AsmMockEnhancer() {
     }
@@ -146,7 +150,7 @@ final class AsmMockEnhancer {
         @Override
         protected void onMethodEnter() {
             argsArrayLocal = newLocal(OBJECT_ARRAY_TYPE);
-            contextLocal = newLocal(OGNL_CONTEXT_TYPE);
+            contextLocal = newLocal(OBJECT_TYPE);
             completionLocal = newLocal(COMPLETION_TYPE);
 
             push(argumentTypes.length);
@@ -180,10 +184,10 @@ final class AsmMockEnhancer {
             // mock -e：advice 已把待抛异常放进 OgnlContext.throwExp，直接抛出并跳过方法体
             Label noThrowExpLabel = newLabel();
             loadLocal(contextLocal);
-            invokeVirtual(OGNL_CONTEXT_TYPE, GET_THROW_EXP_METHOD);
+            invokeStatic(BRIDGE_TYPE, GET_THROW_EXP_METHOD);
             ifNull(noThrowExpLabel);
             loadLocal(contextLocal);
-            invokeVirtual(OGNL_CONTEXT_TYPE, GET_THROW_EXP_METHOD);
+            invokeStatic(BRIDGE_TYPE, GET_THROW_EXP_METHOD);
             throwException();
             mark(noThrowExpLabel);
 
