@@ -12,7 +12,7 @@
 - **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。表达式里可用 `#traceId`（**默认关闭**，某条规则加 `--trace-id` 才解析，不影响其它规则性能），来源自动适配 **SLF4J MDC**、**OpenTelemetry**、**SkyWalking**。
 - **`mock --serve`**：把 Arthas 的 HTTP 控制台通过 **Spring MVC 或 WebFlux** 应用自己的端口暴露出来，可选 AES 加密；路由可运行时列出 / 撤销，Arthas 退出时自动复原，且不会静默覆盖应用自己的映射。
 
-交付物只有一个 jar：`arthas-plugin-0.1.0.jar`，作用是**增强官方 `arthas-core.jar`**。
+交付物只有一个 jar：`arthas-plugin-0.1.1.jar`，作用是**增强官方 `arthas-core.jar`**。
 
 > English version: [README.md](README.md) · **文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html>** · **可运行的演示工程：[`demo/springboot-demo`](demo/springboot-demo)（MVC）、[`demo/webflux-demo`](demo/webflux-demo)（响应式）**
 
@@ -42,7 +42,7 @@
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. 执行增强包（替换 arthas-core.jar，原文件备份为 arthas-core.jar.bak）
-java -jar /path/to/arthas-plugin-0.1.0.jar
+java -jar /path/to/arthas-plugin-0.1.1.jar
 
 # 3. 照常启动 Arthas，attach 到你的应用
 ./as.sh          # 或 java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ java -jar /path/to/arthas-plugin-0.1.0.jar
 
 ```text
 version        4.1.7
-plugin_version 0.1.0 (2026-12-24 14:05:11 +08:00)
+plugin_version 0.1.1 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` 走 OGNL 求值，先关掉 strict（每个会话关一次即可）：
@@ -320,6 +320,60 @@ mock com.demo.UserService save --when '#this.params[0].name.startsWith("test-")'
 另外 `startswith` / `endswith` 是 `startsWith` / `endsWith` 的宽松写法。
 `#this` 上可用：`params`、`clazz`、`method`、`returnObj`、`throwExp`、`json`、`skip`、`traceId`。
 
+### 五、用 `--json` 当"配置对象"：入参参与计算，再拼出返回值
+
+真实场景：联调 / 压测想让同一个接口按一份配置返回不同结果，不想改代码也不想重启。
+
+demo 里的方法（`demo/springboot-demo`，`GET /order/{id}`）：
+
+```java
+public Order load(long id) { return new Order(id, "REAL-" + id, 99.0); }
+```
+
+一条命令把配置塞进 OGNL，用配置和方法入参一起算出返回值：
+
+```text
+mock demo.DemoApplication\$OrderService load \
+  -j '{"profile":{"rate":0.75,"fee":12.5,"tag":"VIP"},"items":[{"qty":2,"price":30},{"qty":1,"price":40}]}' \
+  -b '#total=0, #json.items.{ #total = #total + (#this.qty * #this.price) }, #this.returnObj=new demo.DemoApplication$Order(#this.params[0], #json.profile.tag+"-"+#this.params[0]+"-"+#total, #total * #json.profile.rate + #json.profile.fee)'
+```
+
+```bash
+curl localhost:8080/order/7
+# {"id":7,"no":"VIP-7-100","amount":87.5}      # 原文是 {"id":7,"no":"REAL-7","amount":99.0}
+```
+
+拆开看：
+
+| 片段 | 含义 |
+| --- | --- |
+| `-j '{...}'` | JSON 预载成 `#json`（= `#this.json`），整份配置随手可用 |
+| `#json.items.{ ... }` | OGNL 投影：对每个元素求值，`#total` 累加 → 2×30 + 1×40 = 100 |
+| `#this.params[0]` | 方法真实入参（这里是 `7`），可以和配置一起参与计算 |
+| `new demo.DemoApplication$Order(...)` | 组装新对象赋给 `#this.returnObj`；`-b` 命中后**方法体不再执行** |
+
+多 case 同理：同一个方法挂几条规则，靠 traceId 分流，各用各的配置：
+
+```text
+mock demo.DemoApplication\$OrderService load --trace-id --when '#traceId.startsWith("vip-")' \
+  -j '{"profile":{"rate":0.75,"fee":12.5,"tag":"VIP"},"items":[{"qty":2,"price":30},{"qty":1,"price":40}]}' \
+  -b '#total=0, #json.items.{ #total = #total + (#this.qty * #this.price) }, #this.returnObj=new demo.DemoApplication$Order(#this.params[0], #json.profile.tag+"-"+#this.params[0]+"-"+#total, #total * #json.profile.rate + #json.profile.fee)'
+
+mock demo.DemoApplication\$OrderService load --trace-id --when '#traceId.startsWith("svip-")' \
+  -j '{"profile":{"rate":0.5,"fee":0,"tag":"SVIP"},"items":[{"qty":10,"price":30}]}' \
+  -b '#total=0, #json.items.{ #total = #total + (#this.qty * #this.price) }, #this.returnObj=new demo.DemoApplication$Order(#this.params[0], #json.profile.tag+"-"+#this.params[0]+"-"+#total, #total * #json.profile.rate + #json.profile.fee)'
+```
+
+```bash
+curl -H 'X-Trace-Id: vip-1'  localhost:8080/order/7   # {"id":7,"no":"VIP-7-100","amount":87.5}
+curl -H 'X-Trace-Id: svip-1' localhost:8080/order/7   # {"id":7,"no":"SVIP-7-300","amount":150.0}
+curl localhost:8080/order/7                           # {"id":7,"no":"REAL-7","amount":99.0}  真实逻辑
+```
+
+> `-j` 除了当 `#json`，默认还会尝试按入参 / 返回值声明类型转换（"JSON 当入参模板"的用法）。
+> `load(long)` 这种标量入参当然转不过去，插件会**退回原始 JSON 结构**继续给 OGNL 用，请求不会报错；
+> 只有 payload 里写了 `@type`（显式声明类型）时转换失败才报错。
+
 ## 把控制台暴露到应用端口：`mock --serve`（Spring MVC + WebFlux）
 
 `mock --serve` 把**应用自己的端口**变成 Arthas HTTP 控制台入口，测试脚本或调试面板用最普通的 HTTP 就能下发命令：
@@ -415,7 +469,7 @@ client.clear_all()                # 清掉规则，行为回到真实逻辑
 断言、`mock --serve-off`、断言 404 —— 一条命令即可：
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.0.jar
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.1.jar
 ```
 
 加密路由就是同一个客户端带上 key/iv：

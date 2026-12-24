@@ -12,7 +12,7 @@ An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](ht
 - **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method. Expressions can use `#traceId` (**off by default** — one rule opts in with `--trace-id`, other rules pay nothing); the source is auto-detected from **SLF4J MDC**, **OpenTelemetry** or **SkyWalking**.
 - **`mock --serve`** — expose the Arthas HTTP console through your **Spring MVC or WebFlux** app's own port, optionally AES-encrypted. Routes are listed and withdrawn at runtime, are restored when Arthas exits, and never silently override your own mappings.
 
-The deliverable is a single jar, `arthas-plugin-0.1.0.jar`, which **patches the official `arthas-core.jar`**.
+The deliverable is a single jar, `arthas-plugin-0.1.1.jar`, which **patches the official `arthas-core.jar`**.
 
 > 中文说明：[README.zh-CN.md](README.zh-CN.md) · **Docs site: <https://ly1806620741.github.io/arthas-plugin/>** · **Runnable demos: [`demo/springboot-demo`](demo/springboot-demo) (MVC) and [`demo/webflux-demo`](demo/webflux-demo) (reactive)**
 
@@ -42,7 +42,7 @@ The deliverable is a single jar, `arthas-plugin-0.1.0.jar`, which **patches the 
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. Patch it (arthas-core.jar is replaced, the original is kept as arthas-core.jar.bak)
-java -jar /path/to/arthas-plugin-0.1.0.jar
+java -jar /path/to/arthas-plugin-0.1.1.jar
 
 # 3. Attach as usual
 ./as.sh              # or: java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ Check the banner — a non-empty `plugin_version` means the patch is live:
 
 ```text
 version        4.1.7
-plugin_version 0.1.0 (2026-12-24 14:05:11 +08:00)
+plugin_version 0.1.1 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` evaluates OGNL, so turn strict mode off once per session:
@@ -319,6 +319,62 @@ Expression aliases available in `--when` / `-b` / `-a`: `#traceId` (maps to `#th
 `#json` (maps to `#this.json`), plus `startswith` / `endswith` as lenient spellings of `startsWith` / `endsWith`.
 `#this` exposes `params`, `clazz`, `method`, `returnObj`, `throwExp`, `json`, `skip`, `traceId`.
 
+### 5. `--json` as a config object: feed arguments into a calculation
+
+A realistic case: during integration testing or load testing you want one endpoint to answer from a config
+you can tweak, without touching code or restarting anything.
+
+The demo method (`demo/springboot-demo`, `GET /order/{id}`):
+
+```java
+public Order load(long id) { return new Order(id, "REAL-" + id, 99.0); }
+```
+
+One command loads the config into OGNL and computes the result from that config plus the real arguments:
+
+```text
+mock demo.DemoApplication\$OrderService load \
+  -j '{"profile":{"rate":0.75,"fee":12.5,"tag":"VIP"},"items":[{"qty":2,"price":30},{"qty":1,"price":40}]}' \
+  -b '#total=0, #json.items.{ #total = #total + (#this.qty * #this.price) }, #this.returnObj=new demo.DemoApplication$Order(#this.params[0], #json.profile.tag+"-"+#this.params[0]+"-"+#total, #total * #json.profile.rate + #json.profile.fee)'
+```
+
+```bash
+curl localhost:8080/order/7
+# {"id":7,"no":"VIP-7-100","amount":87.5}      # without the mock: {"id":7,"no":"REAL-7","amount":99.0}
+```
+
+Piece by piece:
+
+| Piece | Meaning |
+| --- | --- |
+| `-j '{...}'` | The JSON is preloaded as `#json` (alias `#this.json`); the whole config is available to the expression |
+| `#json.items.{ ... }` | OGNL projection: evaluate per element and accumulate in `#total` → 2×30 + 1×40 = 100 |
+| `#this.params[0]` | The real argument (here `7`), so config and arguments can be combined |
+| `new demo.DemoApplication$Order(...)` | Build the replacement and assign it to `#this.returnObj`; a hit `-b` rule **skips the method body** |
+
+Multiple cases work the same way — several rules on one method, routed by trace id, each with its own config:
+
+```text
+mock demo.DemoApplication\$OrderService load --trace-id --when '#traceId.startsWith("vip-")' \
+  -j '{"profile":{"rate":0.75,"fee":12.5,"tag":"VIP"},"items":[{"qty":2,"price":30},{"qty":1,"price":40}]}' \
+  -b '#total=0, #json.items.{ #total = #total + (#this.qty * #this.price) }, #this.returnObj=new demo.DemoApplication$Order(#this.params[0], #json.profile.tag+"-"+#this.params[0]+"-"+#total, #total * #json.profile.rate + #json.profile.fee)'
+
+mock demo.DemoApplication\$OrderService load --trace-id --when '#traceId.startsWith("svip-")' \
+  -j '{"profile":{"rate":0.5,"fee":0,"tag":"SVIP"},"items":[{"qty":10,"price":30}]}' \
+  -b '#total=0, #json.items.{ #total = #total + (#this.qty * #this.price) }, #this.returnObj=new demo.DemoApplication$Order(#this.params[0], #json.profile.tag+"-"+#this.params[0]+"-"+#total, #total * #json.profile.rate + #json.profile.fee)'
+```
+
+```bash
+curl -H 'X-Trace-Id: vip-1'  localhost:8080/order/7   # {"id":7,"no":"VIP-7-100","amount":87.5}
+curl -H 'X-Trace-Id: svip-1' localhost:8080/order/7   # {"id":7,"no":"SVIP-7-300","amount":150.0}
+curl localhost:8080/order/7                           # {"id":7,"no":"REAL-7","amount":99.0}  real logic
+```
+
+> Besides exposing the payload as `#json`, `-j` still tries to convert it to the declared parameter / return type
+> (the "JSON as an argument template" use case). A scalar parameter such as `load(long)` can never accept a
+> config object, so the plugin **keeps the raw JSON structure** for OGNL and the call keeps working.
+> Conversion errors are only raised when the payload declares `@type` explicitly.
+
 ## Served console: `mock --serve` (Spring MVC + WebFlux)
 
 `mock --serve` turns the **application's own port** into an Arthas HTTP console endpoint, so a test or dashboard can
@@ -423,7 +479,7 @@ chain — start app, attach, `mock --serve`, install rules, assert per trace id,
 command:
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.0.jar
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.1.jar
 ```
 
 The encrypted route is the same client with key/iv:

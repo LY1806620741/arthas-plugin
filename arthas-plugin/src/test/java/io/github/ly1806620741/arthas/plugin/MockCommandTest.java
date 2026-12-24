@@ -309,6 +309,23 @@ public class MockCommandTest {
     }
 
     @Test
+    @DisplayName("测试 -j 当纯配置对象用时，转不成标量参数也不报错（回退原始 JSON 结构）")
+    void testJsonOptionFallsBackWhenPayloadCannotConvertToScalarParameter() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+        CommandProcess commandProcess = mockCommandProcess(instrumentation);
+
+        JsonScalarParamTarget target = new JsonScalarParamTarget();
+        MockCommand mockCommand = buildMockCommandWithJson(JsonScalarParamTarget.class.getName(), "describe",
+                "#this.returnObj=#json.profile.tag + \"-\" + #this.params[0] + \"-\" + (#this.params[0] * #json.profile.rate)",
+                "{\"profile\":{\"tag\":\"VIP\",\"rate\":0.5}}");
+
+        mockCommand.process(commandProcess);
+
+        Mockito.verify(commandProcess).end(Mockito.eq(0), Mockito.eq("OK"));
+        Assertions.assertEquals("VIP-7-3.5", target.describe(7L));
+    }
+
+    @Test
     @DisplayName("测试 -j 可将 JSON 数组转换为 List<T> 返回值")
     void testJsonOptionCanBeAssignedToGenericListReturn() throws Throwable {
         Instrumentation instrumentation = installInstrumentation();
@@ -1164,6 +1181,12 @@ public class MockCommandTest {
     public static class JsonReturnTarget {
         public JsonUser load() {
             return new JsonUser("origin", new JsonChild("beijing"));
+        }
+    }
+
+    public static class JsonScalarParamTarget {
+        public String describe(long id) {
+            return "REAL-" + id;
         }
     }
 

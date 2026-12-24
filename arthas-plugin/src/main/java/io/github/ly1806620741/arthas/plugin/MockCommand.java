@@ -1232,24 +1232,46 @@ public class MockCommand extends AnnotatedCommand {
         private static Object resolveTypedJsonValue(String jsonPayload, Method method, Object[] params, boolean isAfter) {
             Object parsedJson = parseJsonPayload(jsonPayload);
             if (isAfter) {
-                return convertJsonValue(parsedJson, method.getGenericReturnType());
+                return convertOrFallback(parsedJson, method.getGenericReturnType(), jsonPayload);
             }
             if (params == null || params.length == 0) {
                 return parsedJson;
             }
             Type[] parameterTypes = method.getGenericParameterTypes();
             if (params.length == 1) {
-                return convertJsonValue(parsedJson, parameterTypes[0]);
+                return convertOrFallback(parsedJson, parameterTypes[0], jsonPayload);
             }
             if (parsedJson instanceof List) {
                 List<?> jsonArray = (List<?>) parsedJson;
                 Object[] converted = new Object[params.length];
                 for (int i = 0; i < params.length && i < jsonArray.size(); i++) {
-                    converted[i] = convertJsonValue(jsonArray.get(i), parameterTypes[i]);
+                    converted[i] = convertOrFallback(jsonArray.get(i), parameterTypes[i], jsonPayload);
                 }
                 return converted;
             }
             return parsedJson;
+        }
+
+        /**
+         * 把 JSON 转成方法参数 / 返回值声明的类型；转不了就按原始 JSON 结构保留。
+         *
+         * <p>{@code -j} 有两种用法：给入参 / 返回值当模板（转成声明类型，最好用），或者纯当一个配置对象
+         * 喂给 OGNL（{@code #json}）。后一种场景下 payload 天生不可能转成 {@code long}、{@code String}
+         * 这类标量参数，以前会直接抛 {@code parseLong error} 把请求打成 500；现在退回原始结构，
+         * 让表达式自己决定怎么用。带 {@code @type} 的 payload 属于显式声明类型，转换失败照旧报错。</p>
+         */
+        private static Object convertOrFallback(Object parsedJson, Type targetType, String jsonPayload) {
+            if (parsedJson == null) {
+                return null;
+            }
+            try {
+                return convertJsonValue(parsedJson, targetType);
+            } catch (RuntimeException e) {
+                if (jsonPayload != null && jsonPayload.contains("@type")) {
+                    throw e;
+                }
+                return parsedJson;
+            }
         }
 
         private static Object getExpressionResult(String express, OgnlContext ognlContext, boolean strict)
