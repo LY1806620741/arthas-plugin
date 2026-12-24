@@ -249,9 +249,9 @@ mock com.demo.OrderService getOrder --trace-id -a '#this.returnObj=new com.demo.
 ```text
 mock --list
 # Active mocks:
-# 3 com.demo.OrderService#getOrder[rule 1/3] [enabled=true, when=#traceId.startsWith("aaaa"), ..., traceId=on]
-# 4 com.demo.OrderService#getOrder[rule 2/3] [enabled=true, when=#traceId.startsWith("bbbb"), ..., traceId=on]
-# 5 com.demo.OrderService#getOrder[rule 3/3] [enabled=true, when=<always>, ..., traceId=on]
+# 1 com.demo.OrderService#getOrder[rule 1/3] [enabled=true, when=#traceId.startsWith("aaaa"), ..., traceId=on]
+# 2 com.demo.OrderService#getOrder[rule 2/3] [enabled=true, when=#traceId.startsWith("bbbb"), ..., traceId=on]
+# 3 com.demo.OrderService#getOrder[rule 3/3] [enabled=true, when=<always>, ..., traceId=on]
 ```
 
 Now one running JVM answers differently per request (any MDC/OTel/Agent propagation works, a header filter is enough):

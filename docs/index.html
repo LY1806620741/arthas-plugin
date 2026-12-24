@@ -128,16 +128,16 @@ resolved      : &lt;none&gt;
 <span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=new java.lang.String("EMPTY")'
 <span class="p">[arthas@2371]$</span> mock --list
 <span class="c">Active mocks:</span>
-#3 ...TraceTarget#value[rule 1/2] [enabled=true, when=#traceId.startsWith("aaaa"), before=null, after=#this.returnObj=new java.lang.String("VIP"), json=null, exception=null, strict=false, traceId=on]
-#4 ...TraceTarget#value[rule 2/2] [enabled=true, when=#traceId.startsWith("bbbb"), before=null, after=#this.returnObj=new java.lang.String("EMPTY"), json=null, exception=null, strict=false, traceId=on]</pre>
+#1 ...TraceTarget#value[rule 1/2] [enabled=true, when=#traceId.startsWith("aaaa"), before=null, after=#this.returnObj=new java.lang.String("VIP"), json=null, exception=null, strict=false, traceId=on]
+#2 ...TraceTarget#value[rule 2/2] [enabled=true, when=#traceId.startsWith("bbbb"), before=null, after=#this.returnObj=new java.lang.String("EMPTY"), json=null, exception=null, strict=false, traceId=on]</pre>
   <p>The <code>#N</code> in front of each rule is its id: with it you can toggle or delete the whole rule
   without reinstalling anything:</p>
-  <pre><span class="p">[arthas@2371]$</span> mock --disable 3
-<span class="c">Rule #3 disabled.</span>
-<span class="p">[arthas@2371]$</span> mock --enable 3
-<span class="c">Rule #3 enabled.</span>
-<span class="p">[arthas@2371]$</span> mock --remove 4
-<span class="c">Rule #4 removed.</span></pre>
+  <pre><span class="p">[arthas@2371]$</span> mock --disable 1
+<span class="c">Rule #1 disabled.</span>
+<span class="p">[arthas@2371]$</span> mock --enable 1
+<span class="c">Rule #1 enabled.</span>
+<span class="p">[arthas@2371]$</span> mock --remove 2
+<span class="c">Rule #2 removed.</span></pre>
   <div class="note">
     Captured from a real attach (<code>mvn verify</code> artifact run). Both rules coexist;
     requests whose trace id matches neither condition execute the original method body untouched.
