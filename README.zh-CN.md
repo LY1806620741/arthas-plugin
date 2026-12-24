@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#环境要求)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#环境要求)
-[![测试](https://img.shields.io/badge/tests-72%20%E5%8D%95%E6%B5%8B%20%2B%2019%20%E9%9B%86%E6%88%90%20%2B%2020%20py-brightgreen.svg)](#构建与验证分开先出制品再验证制品)
+[![测试](https://img.shields.io/badge/tests-75%20%E5%8D%95%E6%B5%8B%20%2B%2019%20%E9%9B%86%E6%88%90%20%2B%2020%20py-brightgreen.svg)](#构建与验证分开先出制品再验证制品)
 [![English](https://img.shields.io/badge/README-English-blue.svg)](README.md)
 
 给 [Arthas](https://github.com/alibaba/arthas) 加几个"开箱即用"命令的 **Arthas 4.1.7 增强包**：
@@ -12,7 +12,7 @@
 - **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。表达式里可用 `#traceId`（**默认关闭**，某条规则加 `--trace-id` 才解析，不影响其它规则性能），来源自动适配 **SLF4J MDC**、**OpenTelemetry**、**SkyWalking**。
 - **`mock --serve`**：把 Arthas 的 HTTP 控制台通过 **Spring MVC 或 WebFlux** 应用自己的端口暴露出来，可选 AES 加密；路由可运行时列出 / 撤销，Arthas 退出时自动复原，且不会静默覆盖应用自己的映射。
 
-交付物只有一个 jar：`arthas-plugin-0.1.7.jar`，作用是**增强官方 `arthas-core.jar`**。
+交付物只有一个 jar：`arthas-plugin-0.1.8.jar`，作用是**增强官方 `arthas-core.jar`**。
 
 > English version: [README.md](README.md) · **文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html>** · **可运行的演示工程：[`demo/springboot-demo`](demo/springboot-demo)（MVC）、[`demo/webflux-demo`](demo/webflux-demo)（响应式）**
 
@@ -43,7 +43,7 @@
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. 执行增强包（替换 arthas-core.jar，原文件备份为 arthas-core.jar.bak）
-java -jar /path/to/arthas-plugin-0.1.7.jar
+java -jar /path/to/arthas-plugin-0.1.8.jar
 
 # 3. 照常启动 Arthas，attach 到你的应用
 ./as.sh          # 或 java -jar arthas-boot.jar
@@ -53,7 +53,7 @@ java -jar /path/to/arthas-plugin-0.1.7.jar
 
 ```text
 version        4.1.7
-plugin_version 0.1.7 (2026-12-24 14:05:11 +08:00)
+plugin_version 0.1.8 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` 走 OGNL 求值，先关掉 strict（每个会话关一次即可）：
@@ -528,7 +528,7 @@ client.clear_all()                # 清掉规则，行为回到真实逻辑
 断言、`mock --serve-off`、断言 404 —— 一条命令即可：
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.7.jar
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.8.jar
 ```
 
 加密路由就是同一个客户端带上 key/iv：
@@ -590,20 +590,42 @@ JaCoCo 用 `-javaagent` 给类插桩时会往每个类里加一个 `private stat
 它是全局开关（`GlobalOptions` 里的 `volatile` 字段），设一次对本 JVM 之后所有 `watch` / `tt` 都生效，
 只影响对象视图怎么渲染，不影响覆盖率采集本身。
 
-一条命令把上面三段跑一遍（真的挂 JaCoCo agent、真的 attach、真的断言字段出现/消失）：
+一条命令把上面这些跑一遍（真的挂 JaCoCo agent、真的 attach、真的装 mock、真的生成覆盖率报告）：
 
 ```bash
-python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.7.jar
+python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.8.jar
 ```
 
-执行完会看到 `ALL CHECKS PASSED`，以及 agent 建出来的 `.cache/python-mock-demo/jacoco.exec`（覆盖率数据在 JVM 退出时才写入）。
-第 3、4 步能来回切换 `$jacocoData` 的可见性，本身就是"类真的被插桩了"的证据。
+执行完会看到 `ALL CHECKS PASSED`。8 步里既有"开关来回切换 `$jacocoData` 的可见性"（这本身就是类真被插桩的证据），
+也有"在插桩过的类上装 mock 并生效"，最后用 `jacococli` 生成报告断言 `OrderService#load` 仍是已覆盖。
 
-> **已知边界**：同一个 JVM 里同时挂着 JaCoCo agent 时，`mock` 会失败——
-> `class redefinition failed: attempted to change the schema (add/remove fields)`。
-> 因为类重定义不允许改变字段集合，而织入用的是 classpath 上的字节（不含 agent 后加的 `$jacocoData`）。
-> 需要在被测类上 mock 时，让 JaCoCo 别插桩那个包（`includes` / `excludes`）或换一个进程；
-> 只用 `watch` / `tt` 观察不受影响。
+### 和 JaCoCo 一起 mock：可以同时在线
+
+织入用的基底是**当前生效的字节**——先在 retransform 里抓一份 agent 插桩后的定义，再在它上面加钩子。
+字段/方法集合与 JVM 里的定义完全一致，重定义不会被拒绝（改动前报的是
+`class redefinition failed: attempted to change the schema (add/remove fields)`）：
+
+```text
+[arthas@1234]$ mock demo.DemoApplication$OrderService load -a '#this.returnObj=new demo.DemoApplication$Order(7L,"MOCK-JACOCO",0.5)'
+Mock installed.
+[arthas@1234]$ # 再打一次接口
+{"id":7,"no":"MOCK-JACOCO","amount":0.5}
+```
+
+覆盖率统计也不受影响，原因有两条：
+
+- JaCoCo 的 transformer 注册时 `canRetransform=false`，我们的重定义不会让它重跑，**class id 与探针下标原样不变**；
+- 基底里保留了 `$jacocoData` 字段和探针写入指令，方法体执行时探针照常点亮。
+
+同一轮里（mock 装着）用 `jacococli report` 出的真实报告：
+
+```text
+demo/DemoApplication$OrderService load  LINE covered=1 missed=0
+```
+
+> `-a` 与 `-b` 对覆盖率的影响不同：`-a` 只在返回值上做二次加工，**原方法体照常执行**，行覆盖与真跑一致；
+> `-b '#this.returnObj=...'`、纯返回值 mock、`-e` 会跳过方法体，那几行自然显示未覆盖——这是 mock 的语义，
+> 不是统计错误。既要假数据又不想丢覆盖率，就用 `-a`。
 
 ## 构建与验证分开：先出制品，再验证制品
 
@@ -686,7 +708,7 @@ GitHub Actions 分三层跑，且**集成测试与 Python 客户端回归用的�
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| `class redefinition failed: attempted to change the schema (add/remove fields)` | 同一个 JVM 挂着 JaCoCo agent 时，织入用的字节里没有 agent 后加的 `$jacocoData`，重定义不允许改字段集合 | 这是已知边界：别让 JaCoCo 插桩要 mock 的包（`includes` / `excludes`），或换进程；`watch` / `tt` 只看对象的话用 `options ignore-jacoco-field`（默认 true）控制显示 |
+| `class redefinition failed: attempted to change the schema (add/remove fields)` | 织入基底与 JVM 里的定义不一致，字段/方法集合变了（0.1.8 之前用 classpath 干净字节；或别的 agent 在 retransform 阶段又加了成员） | 升到 0.1.8+（改为以当前生效字节为基底）；仍出现时让冲突 agent 别插桩该包（`includes` / `excludes`），只想观察对象则用 `options ignore-jacoco-field`（默认 true） |
 | `NoClassDefFoundError: io/github/ly1806620741/arthas/bridge/MockBridge` | 桥接类没进 bootstrap（应用自己的加载器看不到它） | 0.1.4 起会自动把只有两个类的 bridge jar 追加到 bootstrap；确认 Arthas 有 attach 权限，`unzip -l arthas-core.jar | grep bridge/` 能看到 `MockBridge.class` |
 | `VerifyError: Bad return type` / `IllegalAccessError ... loader 'app'` | 0.1.3 及更早会往系统 ClassLoader 追加 `arthas-core.jar` 的副本（含未重定位 Jackson），fat jar 下 Jackson 被加载两份 | 0.1.4 起已改为 Spy 式桥接：业务侧只看到 `bridge` 包里两个零依赖类，不再追加任何 Arthas 类，此问题不再出现 |
 | `mock requires \`options strict false\` ...` | Arthas 默认开启 strict | 先执行 `options strict false` |

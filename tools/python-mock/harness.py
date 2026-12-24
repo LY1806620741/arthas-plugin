@@ -129,6 +129,8 @@ def ensure_demo_jar(explicit=None):
 
 
 JACOCO_VERSION = "0.8.14"
+JACOCO_CLI_MAVEN = ("https://repo1.maven.org/maven2/org/jacoco/org.jacoco.cli/%s/"
+                    "org.jacoco.cli-%s-nodeps.jar")
 JACOCO_AGENT_MAVEN = ("https://repo1.maven.org/maven2/org/jacoco/org.jacoco.agent/%s/"
                       "org.jacoco.agent-%s-runtime.jar")
 
@@ -150,6 +152,26 @@ def ensure_jacoco_agent():
             shutil.copyfileobj(response, handle)
     except Exception as error:  # noqa: BLE001 - offline runs must fail loudly, not silently
         raise SystemExit("无法获取 jacoco agent（%s）：%r" % (url, error))
+    return target
+
+
+def ensure_jacoco_cli():
+    """JaCoCo CLI（生成覆盖率报告用），先从本地 m2 取，取不到再下载。"""
+    target = os.path.join(CACHE, "jacococli.jar")
+    if os.path.isfile(target) and os.path.getsize(target) > 100000:
+        return target
+    os.makedirs(CACHE, exist_ok=True)
+    local = os.path.join(os.path.expanduser("~"), ".m2", "repository", "org", "jacoco", "org.jacoco.cli",
+                         JACOCO_VERSION, "org.jacoco.cli-%s-nodeps.jar" % JACOCO_VERSION)
+    if os.path.isfile(local):
+        shutil.copyfile(local, target)
+        return target
+    url = JACOCO_CLI_MAVEN % (JACOCO_VERSION, JACOCO_VERSION)
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response, open(target, "wb") as handle:
+            shutil.copyfileobj(response, handle)
+    except Exception as error:  # noqa: BLE001 - offline runs must fail loudly, not silently
+        raise SystemExit("无法获取 jacoco cli（%s）：%r" % (url, error))
     return target
 
 

@@ -3,13 +3,19 @@ package io.github.ly1806620741.arthas.plugin;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.instrument.ClassFileTransformer;
+import java.lang.instrument.Instrumentation;
+import java.security.ProtectionDomain;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 
+import com.alibaba.arthas.deps.org.slf4j.Logger;
+import com.alibaba.arthas.deps.org.slf4j.LoggerFactory;
 import com.alibaba.deps.org.objectweb.asm.ClassReader;
 import com.alibaba.deps.org.objectweb.asm.ClassVisitor;
 import com.alibaba.deps.org.objectweb.asm.ClassWriter;
@@ -57,16 +63,92 @@ final class AsmMockEnhancer {
     private AsmMockEnhancer() {
     }
 
+    private static final Logger logger = LoggerFactory.getLogger(AsmMockEnhancer.class);
+
+    /** 每个类“当前生效”的字节缓存：agent 注入的字段/方法、覆盖率探针都在里面。 */
+    private static final Map<Class<?>, byte[]> liveBytesCache = new WeakHashMap<>();
+
     static byte[] enhance(Class<?> clazz, Set<String> mockedMethodNames) throws IOException {
+        return enhance(clazz, mockedMethodNames, readClassBytes(clazz));
+    }
+
+    /**
+     * 以 {@code baseBytes} 为基底织入。
+     *
+     * <p>基底必须是 JVM 里<b>当前生效</b>的那份定义：JVMTI 重定义不允许增删字段/方法，而 JaCoCo
+     * 之类的 agent 会往类里加 {@code $jacocoData} 字段和 {@code $jacocoInit} 方法。拿 classpath 上的
+     * 干净字节去重写，定义里就少了这些东西，JVM 直接拒绝：{@code attempted to change the schema}。
+     * 反过来以“已插桩的字节”为基底，字段/方法集合天然一致，JaCoCo 的探针也原样保留，覆盖率统计不受影响。</p>
+     */
+    static byte[] enhance(Class<?> clazz, Set<String> mockedMethodNames, byte[] baseBytes) throws IOException {
         if (mockedMethodNames.isEmpty()) {
             throw new IllegalArgumentException("No method matched for class: " + clazz.getName());
         }
-        byte[] originalBytes = readClassBytes(clazz);
-        ClassReader classReader = new ClassReader(originalBytes);
+        ClassReader classReader = new ClassReader(baseBytes);
         ClassWriter classWriter = new LoaderAwareClassWriter(classReader,
                 ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS, clazz.getClassLoader());
         classReader.accept(new MockClassVisitor(classWriter, mockedMethodNames), ClassReader.EXPAND_FRAMES);
         return classWriter.toByteArray();
+    }
+
+    static byte[] enhance(Instrumentation instrumentation, Class<?> clazz, Set<String> mockedMethodNames)
+            throws IOException {
+        return enhance(clazz, mockedMethodNames, baseBytes(instrumentation, clazz));
+    }
+
+    /** 撤掉 mock 之后调用，避免下次装 mock 时还用着带钩子的旧基底。 */
+    static void forgetLiveBytes(Class<?> clazz) {
+        synchronized (liveBytesCache) {
+            liveBytesCache.remove(clazz);
+        }
+    }
+
+    private static byte[] baseBytes(Instrumentation instrumentation, Class<?> clazz) throws IOException {
+        synchronized (liveBytesCache) {
+            byte[] cached = liveBytesCache.get(clazz);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        byte[] live = captureLiveBytes(instrumentation, clazz);
+        byte[] base = live != null ? live : readClassBytes(clazz);
+        synchronized (liveBytesCache) {
+            liveBytesCache.put(clazz, base);
+        }
+        return base;
+    }
+
+    /**
+     * 拿“当前真正生效”的字节：用一个只观察、不改写的 transformer 触发一次 retransform。
+     *
+     * <p>JaCoCo 的 transformer 注册时 {@code canRetransform=false}，retransform 不会再跑它一遍，
+     * 而 JVMTI 传给 retransform-capable transformer 的输入是“原始字节 + 那些 incapable transformer
+     * 的处理结果”，所以这里拿到的正是带 {@code $jacocoData} 与探针的那份定义。</p>
+     */
+    private static byte[] captureLiveBytes(Instrumentation instrumentation, Class<?> clazz) {
+        if (instrumentation == null || !instrumentation.isModifiableClass(clazz)) {
+            return null;
+        }
+        final byte[][] holder = new byte[1][];
+        ClassFileTransformer capture = new ClassFileTransformer() {
+            @Override
+            public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
+                    ProtectionDomain protectionDomain, byte[] classfileBuffer) {
+                if (classBeingRedefined == clazz && classfileBuffer != null) {
+                    holder[0] = classfileBuffer.clone();
+                }
+                return null;
+            }
+        };
+        instrumentation.addTransformer(capture, true);
+        try {
+            instrumentation.retransformClasses(clazz);
+        } catch (Throwable e) {
+            logger.debug("Failed to capture live bytes of {}: {}", clazz.getName(), e.toString());
+        } finally {
+            instrumentation.removeTransformer(capture);
+        }
+        return holder[0];
     }
 
     private static byte[] readClassBytes(Class<?> clazz) throws IOException {

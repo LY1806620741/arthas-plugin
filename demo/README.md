@@ -114,15 +114,24 @@ curl -s localhost:8080/order/7                     # 先打一次，让方法真
 [arthas@1234]$ options ignore-jacoco-field true
 ```
 
-上面每一步都由下面这条命令自动跑一遍（真挂 agent、真 attach、断言字段出现/消失；`jacoco.exec` 只是确认 agent 挂上了，覆盖率数据在 JVM 退出时才写）：
+上面的动作都由下面这条命令自动跑一遍（真挂 agent、真 attach、断言字段出现/消失、在插桩类上装 mock、最后出覆盖率报告）：
 
 ```bash
-python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.7.jar
+python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.8.jar
 ```
 
-> 已知边界：同一个 JVM 挂着 JaCoCo agent 时，`mock` 的类重定义会被 JVM 拒绝
-> （`attempted to change the schema (add/remove fields)`）。要 mock 就别让 JaCoCo 插桩该包，或换进程；
-> 只看对象不受影响。
+> 同一个 JVM 挂着 JaCoCo agent 时也能直接 `mock`：织入以"当前生效的字节"为基底，agent 注入的
+> `$jacocoData` 与覆盖率探针都原样保留，重定义合法、覆盖率统计也不受影响。手验时可以照下面做：
+>
+> ```text
+> [arthas@1234]$ mock demo.DemoApplication$OrderService load -a '#this.returnObj=new demo.DemoApplication$Order(7L,"MOCK-JACOCO",0.5)'
+> Mock installed.
+> [arthas@1234]$ # 再 curl 一次 /order/7
+> {"id":7,"no":"MOCK-JACOCO","amount":0.5}
+> ```
+>
+> `-a` 不短路方法体，所以 `jacoco.exec` 里这个方法仍然算已覆盖；想验证就 `mock --clear-all` 后停掉应用，
+> 再用 `jacococli report <exec> --classfiles <解出的 BOOT-INF/classes> --xml r.xml` 看 `OrderService#load`。
 
 ## Full chain without building anything by hand
 

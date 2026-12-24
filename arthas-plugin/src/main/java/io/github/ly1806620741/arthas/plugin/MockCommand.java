@@ -522,7 +522,7 @@ public class MockCommand extends AnnotatedCommand {
                     }
                 }
                 Set<String> allMockedMethods = getRuntimeMockedMethods(runtimeAdviceClass, targetClass);
-                byte[] enhancedBytes = AsmMockEnhancer.enhance(targetClass, allMockedMethods);
+                byte[] enhancedBytes = AsmMockEnhancer.enhance(inst, targetClass, allMockedMethods);
 
                 if (verbose) {
                     // 走命令输出而不是 logger：Arthas 控制台默认不打印插件 logger 的 info 日志
@@ -865,6 +865,7 @@ public class MockCommand extends AnnotatedCommand {
     }
 
     private void restoreMockedClass(Instrumentation inst, Class<?> runtimeAdviceClass, Class<?> clazz, String action) {
+        AsmMockEnhancer.forgetLiveBytes(clazz);
         try {
             inst.retransformClasses(clazz);
         } catch (Exception e) {

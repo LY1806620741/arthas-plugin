@@ -86,7 +86,7 @@
     <div class="card"><h4>mock --when</h4><p>按 traceId 或任意 OGNL 条件分流；同一方法可挂多条规则，第一个命中的生效，都不命中就跑真实逻辑。</p></div>
     <div class="card"><h4>#traceId</h4><p>从 MDC / OpenTelemetry / SkyWalking 里找出当前 traceId。默认关闭、零开销：哪条规则要它就加 <code>--trace-id</code>；<code>mock --trace-id</code> 只探测不改状态。</p></div>
     <div class="card"><h4>mock --serve</h4><p>往 Spring MVC / WebFlux 应用注入 <code>/arthas/**</code>；可列出、可撤销，Arthas 退出自动复原，冲突时拒绝注册而不是覆盖你的映射。</p></div>
-    <div class="card"><h4>JaCoCo 插桩</h4><p><code>options ignore-jacoco-field</code>（默认 true）让 <code>watch</code>/<code>tt</code> 的对象视图不打印 <code>$jacocoData</code>；想看覆盖率数组就临时关掉。</p></div>
+    <div class="card"><h4>JaCoCo 插桩下可用</h4><p>织入以当前生效的字节为基底，<code>mock</code> 能直接装在插桩过的类上，覆盖率照常统计；<code>options ignore-jacoco-field</code>（默认 true）另外负责让 <code>watch</code>/<code>tt</code> 的对象视图不打印 <code>$jacocoData</code>。</p></div>
   </section>
 
   <h2 id="quickstart">快速上手</h2>
@@ -94,7 +94,7 @@
 unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
 
 <span class="o"># 2. 增强 arthas-core.jar（原文件备份为 arthas-core.jar.bak）</span>
-java -jar /path/to/arthas-plugin-0.1.7.jar
+java -jar /path/to/arthas-plugin-0.1.8.jar
 
 <span class="o"># 3. 照常 attach，然后关掉 strict（OGNL mock 需要）</span>
 ./as.sh
