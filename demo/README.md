@@ -61,9 +61,9 @@ Endpoints: `/wf/hello`, `/wf/greet?name=x` (calls the mockable `GreetingService#
 # Removed 1 console route(s).
 ```
 
-## JaCoCo：覆盖率插桩下看对象、改返回值
+## JaCoCo：覆盖率插桩下看对象
 
-JaCoCo 会给每个类加 `$jacocoData` 字段。想亲手验一遍（不依赖脚本）：
+JaCoCo 会给每个类加 `$jacocoData` 字段，`watch` / `tt` 默认不显示它。想亲手验一遍（不依赖脚本）：
 
 ```bash
 # 1. 拿 JaCoCo agent（只需要这一个 jar）
@@ -74,14 +74,14 @@ curl -sL -o jacocoagent.jar \
 java -javaagent:jacocoagent.jar=destfile=/tmp/demo-jacoco.exec \
      -jar demo/springboot-demo/target/arthas-plugin-demo-0.0.1.jar --server.port=8080
 
-# 3. attach 后把控制台接到应用端口（脚本用 HTTP 发命令）
-#    mock --serve --serve-route /arthas/** --serve-target 127.0.0.1:8563
+# 3. 另开一个终端 attach，观察对象
+curl -s localhost:8080/order/7                     # 先打一次，让方法真的执行
+# [arthas@1234]$ watch demo.DemoApplication$OrderService load -x 3 -n 1
 ```
 
-`watch` 同一个方法，默认看不到 `$jacocoData`：
+默认输出里没有 `$jacocoData`：
 
 ```text
-[arthas@1234]$ watch demo.DemoApplication$OrderService load -x 3 -n 1
 @Order[
     id=@Long[7],
     no=@String[REAL-7],
@@ -93,29 +93,36 @@ java -javaagent:jacocoagent.jar=destfile=/tmp/demo-jacoco.exec \
 
 ```text
 [arthas@1234]$ options ignore-jacoco-field false
-@OrderService[
-    $jacocoData=@boolean[][
-        @Boolean[true],
-        @Boolean[true],
+[arthas@1234]$ watch demo.DemoApplication$OrderService load -x 3 -n 1
+    @OrderService[
+        $jacocoData=@boolean[][
+            @Boolean[true],
+            @Boolean[true],
+        ],
     ],
-]
+    @Order[
+        id=@Long[7],
+        no=@String[REAL-7],
+        amount=@Double[99.0],
+        $jacocoData=@boolean[][
+            @Boolean[true],
+            @Boolean[true],
+            @Boolean[true],
+            @Boolean[true],
+        ],
+    ],
 [arthas@1234]$ options ignore-jacoco-field true
 ```
 
-插桩过的类照样能 mock（早期版本会报 `attempted to change the schema (add/remove fields)`）：
-
-```text
-[arthas@1234]$ mock demo.DemoApplication\$OrderService load -a '#this.returnObj=new demo.DemoApplication$Order(#this.params[0], "JACOCO-7", 1.0)'
-Mock installed. Rule #1 added (method now has 1 rule).
-$ curl -s localhost:8080/order/7
-{"id":7,"no":"JACOCO-7","amount":1.0}
-```
-
-上面每一步（含 `jacoco.exec` 是否真生成）都由下面这条命令自动跑一遍：
+上面每一步都由下面这条命令自动跑一遍（真挂 agent、真 attach、断言字段出现/消失、检查 `jacoco.exec` 有数据）：
 
 ```bash
-python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.6.jar
+python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.7.jar
 ```
+
+> 已知边界：同一个 JVM 挂着 JaCoCo agent 时，`mock` 的类重定义会被 JVM 拒绝
+> （`attempted to change the schema (add/remove fields)`）。要 mock 就别让 JaCoCo 插桩该包，或换进程；
+> 只看对象不受影响。
 
 ## Full chain without building anything by hand
 

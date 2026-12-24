@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#requirements)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#requirements)
-[![Tests](https://img.shields.io/badge/tests-75%20unit%20%2B%2019%20integration%20%2B%2020%20py-brightgreen.svg)](#regression-tests)
+[![Tests](https://img.shields.io/badge/tests-72%20unit%20%2B%2019%20integration%20%2B%2020%20py-brightgreen.svg)](#build-and-verify-are-two-separate-steps)
 [![中文](https://img.shields.io/badge/README-中文-red.svg)](README.zh-CN.md)
 
 An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](https://github.com/alibaba/arthas):
@@ -12,7 +12,7 @@ An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](ht
 - **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method. Expressions can use `#traceId` (**off by default** — one rule opts in with `--trace-id`, other rules pay nothing); the source is auto-detected from **SLF4J MDC**, **OpenTelemetry** or **SkyWalking**.
 - **`mock --serve`** — expose the Arthas HTTP console through your **Spring MVC or WebFlux** app's own port, optionally AES-encrypted. Routes are listed and withdrawn at runtime, are restored when Arthas exits, and never silently override your own mappings.
 
-The deliverable is a single jar, `arthas-plugin-0.1.6.jar`, which **patches the official `arthas-core.jar`**.
+The deliverable is a single jar, `arthas-plugin-0.1.7.jar`, which **patches the official `arthas-core.jar`**.
 
 > 中文说明：[README.zh-CN.md](README.zh-CN.md) · **Docs site: <https://ly1806620741.github.io/arthas-plugin/>** · **Runnable demos: [`demo/springboot-demo`](demo/springboot-demo) (MVC) and [`demo/webflux-demo`](demo/webflux-demo) (reactive)**
 
@@ -23,8 +23,8 @@ The deliverable is a single jar, `arthas-plugin-0.1.6.jar`, which **patches the 
 - [mock: fake a method](#mock-fake-a-method)
 - [Per-case routing: `--when` + `#traceId`](#per-case-routing-with---when-and-traceid-off-by-default-opt-in-per-rule)
 - [Served console: `mock --serve`](#served-console-mock---serve-spring-mvc--webflux)
-- [Running under JaCoCo](#running-under-jacoco-coverage-instrumentation-does-not-get-in-the-way)
-- [Regression tests](#regression-tests)
+- [JaCoCo instrumentation: filter `$jacocoData`](#running-under-jacoco-the-object-view-hides-jacocodata)
+- [Build and verify](#build-and-verify-are-two-separate-steps)
 - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
 
@@ -43,7 +43,7 @@ The deliverable is a single jar, `arthas-plugin-0.1.6.jar`, which **patches the 
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. Patch it (arthas-core.jar is replaced, the original is kept as arthas-core.jar.bak)
-java -jar /path/to/arthas-plugin-0.1.6.jar
+java -jar /path/to/arthas-plugin-0.1.7.jar
 
 # 3. Attach as usual
 ./as.sh              # or: java -jar arthas-boot.jar
@@ -53,7 +53,7 @@ Check the banner — a non-empty `plugin_version` means the patch is live:
 
 ```text
 version        4.1.7
-plugin_version 0.1.6 (2026-12-24 14:05:11 +08:00)
+plugin_version 0.1.7 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` evaluates OGNL, so turn strict mode off once per session:
@@ -539,7 +539,7 @@ chain — start app, attach, `mock --serve`, install rules, assert per trace id,
 command:
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.6.jar
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.7.jar
 ```
 
 The encrypted route is the same client with key/iv:
@@ -549,14 +549,14 @@ enc = ArthasHttpClient("http://127.0.0.1:8080/diag", key="demo-key", iv="0123456
 enc.exec("mock --list")
 ```
 
-## Running under JaCoCo: coverage instrumentation does not get in the way
+## Running under JaCoCo: the object view hides `$jacocoData`
 
-JaCoCo instruments every class through `-javaagent`, which adds a field:
-`private static transient boolean[] $jacocoData`. It shows up in two places, and both are handled.
+JaCoCo's `-javaagent` adds one field to every instrumented class:
+`private static transient boolean[] $jacocoData`. `watch` / `tt` render objects through Arthas' ObjectView,
+where that field is pure noise, so the patched `arthas-core` ships a switch — `options ignore-jacoco-field`,
+**default `true`** — that skips every `$jacoco*` field.
 
-**1. `watch` / `tt` object view: `options ignore-jacoco-field` (default `true`)**
-
-`$jacocoData` is noise, so it is hidden by default (real output, demo app running under the JaCoCo agent):
+Clean output by default (demo app really running under the JaCoCo agent):
 
 ```text
 [arthas@1234]$ watch demo.DemoApplication$OrderService load -x 3 -n 1
@@ -574,7 +574,7 @@ JaCoCo instruments every class through `-javaagent`, which adds a field:
 ]
 ```
 
-Need to see it (for example to confirm coverage data is really collected)? Turn the filter off for a moment:
+Need to see it (for example to confirm the coverage array is really collected)? Turn the filter off for a moment:
 
 ```text
 [arthas@1234]$ options ignore-jacoco-field false
@@ -599,48 +599,56 @@ Need to see it (for example to confirm coverage data is really collected)? Turn 
 [arthas@1234]$ options ignore-jacoco-field true
 ```
 
-The switch only affects how the object view is rendered; coverage collection itself is untouched.
+It is a global switch (a `volatile` field on `GlobalOptions`): set it once and it applies to every later
+`watch` / `tt` in that JVM. It only changes how the object view is rendered, never coverage collection itself.
 
-**2. mock and instrumentation coexist: redefinition keeps agent fields**
-
-Older builds rewrote classes from the "clean" bytes on the classpath, so the field set no longer matched the
-live definition and the JVM refused it:
-
-```text
-class redefinition failed: attempted to change the schema (add/remove fields)
-```
-
-Before weaving, the plugin now captures the currently effective bytes with one read-only retransform and copies
-the agent-injected fields into the rewritten class. Mocking an instrumented class therefore works (real output):
-
-```text
-[arthas@1234]$ mock demo.DemoApplication\$OrderService load -a '#this.returnObj=new demo.DemoApplication$Order(#this.params[0], "JACOCO-7", 1.0)'
-Mock installed. Rule #1 added (method now has 1 rule).
-$ curl -s localhost:8080/order/7
-{"id":7,"no":"JACOCO-7","amount":1.0}
-```
-
-One command asserts all of the above for real (real JaCoCo agent, real attach, real coverage file):
+One command replays all three snippets (real JaCoCo agent, real attach, real assertions on the field appearing
+and disappearing):
 
 ```bash
-python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.6.jar
+python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.7.jar
 ```
 
-It ends with `ALL CHECKS PASSED` and leaves `.cache/python-mock-demo/jacoco.exec` behind.
+It ends with `ALL CHECKS PASSED` and leaves `.cache/python-mock-demo/jacoco.exec` behind (real coverage data).
 
-## Regression tests
+> **Known limit**: with a JaCoCo agent in the same JVM, `mock` fails with
+> `class redefinition failed: attempted to change the schema (add/remove fields)` — class redefinition may not
+> change the field set, and weaving starts from the bytes on the classpath (no agent-added `$jacocoData`).
+> Keep JaCoCo away from that package (`includes` / `excludes`) or mock in another process; plain
+> `watch` / `tt` observation is unaffected.
+
+## Build and verify are two separate steps
+
+Locally and in CI the split is the same: verification always takes the built jar as input, never the source tree.
 
 ```bash
-mvn -pl arthas-plugin test      # unit tests
-mvn -pl arthas-plugin verify    # artifact-level integration tests (real arthas-bin, real attach, real HTTP)
+mvn -pl arthas-plugin clean package -DskipTests   # 1. build only: jar + sha256
+mvn -pl arthas-plugin test                        # 2. unit tests: no artifact needed, can run in parallel
+mvn -pl arthas-plugin verify                      # 3. artifact-level IT: real arthas-bin, real attach, real HTTP
 ```
 
-Current size: **75 unit tests + 19 integration tests + 20 Python contract tests + 2 python end-to-end scripts**, all green.
+Four CI jobs, with the artifact flowing one way only:
+
+| Job | What it does | Input |
+| --- | --- | --- |
+| `build` | package only, uploads `arthas-plugin-*.jar` + `.sha256` | source |
+| `unit-test` | 72 unit tests + docs consistency check | source |
+| `integration-test` | downloads `build`'s artifact, merges it into arthas, real attach, real HTTP assertions | artifact |
+| `python-mock` | same artifact, HTTP end-to-end (mock / serve / JaCoCo field filter) | artifact |
+
+Current size: **72 unit tests + 19 integration tests + 20 Python contract tests + 2 python end-to-end scripts**, all green.
+
+The site pages (`docs/index.html` / `docs/zh.html`) are hand-written — no template engine. Before a release, one
+command turns "version / commands / anchors / bilingual sections" consistency into assertions:
+
+```bash
+python3 tools/docs/check_site.py     # also runs in the CI unit-test job
+```
 
 ```bash
 python3 tools/python-mock/test_arthas_http_client.py -v   # 20 contract tests for the HTTP client
 python3 tools/python-mock/demo_client_drives_mock.py      # real attach: install mocks over HTTP, assert
-python3 tools/python-mock/jacoco_field_demo.py            # real attach + JaCoCo agent: field filter and mock together
+python3 tools/python-mock/jacoco_field_demo.py            # real attach + JaCoCo agent: the $jacocoData filter
 ```
 
 The integration tests are not stubs. Each one downloads the real `arthas-bin.zip`, merges the real `arthas-core.jar`,
@@ -692,7 +700,7 @@ GitHub Actions runs three layers, and **the integration stage uses the built jar
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `class redefinition failed: attempted to change the schema (add/remove fields)` | The rewrite used the clean classpath bytes, so the field set no longer matched the live definition (agent-injected `$jacocoData` was dropped) | Since 0.1.6 the plugin captures the live bytes first and copies those extra fields back; `options ignore-jacoco-field` only controls whether they are rendered |
+| `class redefinition failed: attempted to change the schema (add/remove fields)` | With a JaCoCo agent in the same JVM the weaving bytes carry no agent-added `$jacocoData`, and redefinition may not change the field set | Known limit: keep JaCoCo out of the mocked package (`includes` / `excludes`) or mock from another process; for plain `watch` / `tt` use `options ignore-jacoco-field` (default true) |
 | `NoClassDefFoundError: io/github/ly1806620741/arthas/bridge/MockBridge` | The bridge classes never reached bootstrap, so the application classloader cannot see them | Since 0.1.4 the plugin appends a tiny bridge-only jar to bootstrap automatically; check that Arthas may attach and that `unzip -l arthas-core.jar | grep bridge/` lists `MockBridge.class` |
 | `VerifyError: Bad return type` / `IllegalAccessError ... loader 'app'` | Up to 0.1.3 a copy of `arthas-core.jar` (unrelocated Jackson included) was appended to the system classloader, so a fat jar ended up with two copies of Jackson | 0.1.4 switched to a Spy-style bridge: the application only sees two zero-dependency classes in `bridge`, no Arthas class is appended at all, so this cannot happen any more |
 | `mock requires \`options strict false\` ...` | Arthas starts with strict mode on | Run `options strict false` |

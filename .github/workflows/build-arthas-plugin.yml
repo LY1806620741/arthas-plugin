@@ -99,8 +99,10 @@ jobs:
           echo "release_name=$release_name" >> "$GITHUB_OUTPUT"
           echo "maven_revision=$maven_revision" >> "$GITHUB_OUTPUT"
 
-      - name: Build plugin artifact and run unit tests
-        run: mvn -B -ntp -Drevision="${{ steps.release_meta.outputs.maven_revision }}" -pl arthas-plugin clean package
+      # 构建与验证分开：这个 job 只产出制品（jar + sha256），不跑任何测试，
+      # 让"制品"成为下游验证的唯一输入。
+      - name: Build plugin artifact (no tests)
+        run: mvn -B -ntp -DskipTests -Drevision="${{ steps.release_meta.outputs.maven_revision }}" -pl arthas-plugin clean package
 
       - name: Show built artifact
         shell: bash
@@ -128,6 +130,25 @@ jobs:
             arthas-plugin/target/arthas-plugin-*.jar.sha256
           if-no-files-found: error
           retention-days: 14
+
+  # 单测 + 文档一致性：和 build 并行跑，不依赖、也不消费制品。
+  unit-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up latest JDK (JDK 21)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Unit tests
+        run: mvn -B -ntp -pl arthas-plugin test
+
+      - name: Docs consistency (versions, commands, anchors)
+        run: python3 tools/docs/check_site.py
 
       - name: Upload unit test reports
         if: always()
@@ -278,7 +299,7 @@ jobs:
 
   release:
     if: ${{ needs.build.outputs.should_release == 'true' }}
-    needs: [ build, integration-test, python-mock ]
+    needs: [ build, unit-test, integration-test, python-mock ]
     runs-on: ubuntu-latest
     permissions:
       contents: write
