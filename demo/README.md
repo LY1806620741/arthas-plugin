@@ -71,4 +71,4 @@ That script packages the plugin and this app if needed, unpacks Arthas into `.ca
 `/arthas/**` and `/diag/**` with `mock --serve`, then drives `mock` through the Python HTTP client and
 asserts per trace id before revoking the routes and stopping Arthas.
 
-Client details: [`tools/python-mock/README.md`](../tools/python-mock/README.md).
+Client details: [`tools/python-mock/arthas_http_client.py`](../tools/python-mock/arthas_http_client.py) (protocol and API are documented in the root README).

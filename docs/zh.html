@@ -53,7 +53,7 @@
     <nav>
       <a href="#mock">mock</a>
       <a href="#trace">--when + #traceId</a>
-      <a href="#springboot">mock --serve</a>
+      <a href="#serve">mock --serve</a>
       <a href="#chain">串联</a>
       <a href="#client">py 客户端</a>
       <a href="index.html">English</a>
@@ -93,7 +93,7 @@
 unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
 
 <span class="o"># 2. 增强 arthas-core.jar（原文件备份为 arthas-core.jar.bak）</span>
-java -jar /path/to/arthas-plugin-0.1.4.jar
+java -jar /path/to/arthas-plugin-0.1.5.jar
 
 <span class="o"># 3. 照常 attach，然后关掉 strict（OGNL mock 需要）</span>
 ./as.sh
@@ -141,7 +141,7 @@ resolved      : &lt;none&gt;
     以上为真实 attach 抓取（<code>mvn verify</code> 制品运行）。两条规则并存；traceId 都不匹配时方法体原样执行。
   </div>
 
-  <h2 id="springboot">演示三：把控制台代理出来，再干净撤掉</h2>
+  <h2 id="serve">演示三：把控制台代理出来，再干净撤掉</h2>
   <pre><span class="p">[arthas@2371]$</span> mock --serve --serve-route /arthas/demo/**
 <span class="c">Route injected successfully: /arthas/demo/** -&gt; 127.0.0.1:8563</span>
 

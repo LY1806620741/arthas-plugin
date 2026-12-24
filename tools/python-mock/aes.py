@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pure-standard-library AES-128-CBC, matching the plugin's ``--encrypt`` mode.
 
-``springboot --proxy-http --encrypt`` uses ``AES/CBC/PKCS5Padding`` and Base64
+``mock --serve --encrypt`` uses ``AES/CBC/PKCS5Padding`` and Base64
 for the wire format, with the key and IV produced by ``Arrays.copyOf(value
 .getBytes(UTF_8), 16)`` -- i.e. UTF-8 encoded, zero padded, truncated to 16
 bytes. Defaults are key ``arthas`` and IV ``0123456789abcdef``.

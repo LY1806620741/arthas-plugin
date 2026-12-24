@@ -12,7 +12,7 @@ An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](ht
 - **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method. Expressions can use `#traceId` (**off by default** — one rule opts in with `--trace-id`, other rules pay nothing); the source is auto-detected from **SLF4J MDC**, **OpenTelemetry** or **SkyWalking**.
 - **`mock --serve`** — expose the Arthas HTTP console through your **Spring MVC or WebFlux** app's own port, optionally AES-encrypted. Routes are listed and withdrawn at runtime, are restored when Arthas exits, and never silently override your own mappings.
 
-The deliverable is a single jar, `arthas-plugin-0.1.4.jar`, which **patches the official `arthas-core.jar`**.
+The deliverable is a single jar, `arthas-plugin-0.1.5.jar`, which **patches the official `arthas-core.jar`**.
 
 > 中文说明：[README.zh-CN.md](README.zh-CN.md) · **Docs site: <https://ly1806620741.github.io/arthas-plugin/>** · **Runnable demos: [`demo/springboot-demo`](demo/springboot-demo) (MVC) and [`demo/webflux-demo`](demo/webflux-demo) (reactive)**
 
@@ -42,7 +42,7 @@ The deliverable is a single jar, `arthas-plugin-0.1.4.jar`, which **patches the 
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. Patch it (arthas-core.jar is replaced, the original is kept as arthas-core.jar.bak)
-java -jar /path/to/arthas-plugin-0.1.4.jar
+java -jar /path/to/arthas-plugin-0.1.5.jar
 
 # 3. Attach as usual
 ./as.sh              # or: java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ Check the banner — a non-empty `plugin_version` means the patch is live:
 
 ```text
 version        4.1.7
-plugin_version 0.1.4 (2026-12-24 14:05:11 +08:00)
+plugin_version 0.1.5 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` evaluates OGNL, so turn strict mode off once per session:
@@ -508,8 +508,6 @@ mock --serve-off
 - **Partial failure is reported, not hidden**: with several Spring contexts in one JVM, the routes that can be injected
   are injected, and the conflict text is appended to the success line.
 
-`springboot --proxy-http` from 0.0.x still works as a **deprecated alias** of `mock --serve` (it prints a hint), so old
-scripts keep running while you migrate.
 
 ### Python client: install mocks over HTTP
 
@@ -540,7 +538,7 @@ chain — start app, attach, `mock --serve`, install rules, assert per trace id,
 command:
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.4.jar
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.5.jar
 ```
 
 The encrypted route is the same client with key/iv:

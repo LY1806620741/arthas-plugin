@@ -138,9 +138,6 @@ class ArthasBootIntegrationIT {
         Process springBootProcess = null;
         HttpServer backendServer = null;
         try {
-            Assertions.assertTrue(
-                    jarContains(artifact.enhancedCoreJar, "io/github/ly1806620741/arthas/plugin/SpringBootCommand.class"),
-                    "增强后的 arthas-core.jar 应包含 SpringBootCommand");
 
             int backendPort = findFreePort();
             backendServer = startEchoServer(backendPort);
@@ -1429,7 +1426,6 @@ class ArthasBootIntegrationIT {
         }
     }
 
-
     private static PreparedArtifact prepareEnhancedArtifact(String tempDirPrefix) throws Exception {
         Path moduleDir = moduleDir();
         Path targetDir = moduleDir.resolve("target");
@@ -1930,8 +1926,6 @@ class ArthasBootIntegrationIT {
         }
     }
 }
-
-
 
 
 
