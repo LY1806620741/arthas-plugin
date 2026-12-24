@@ -609,7 +609,8 @@ and disappearing):
 python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.7.jar
 ```
 
-It ends with `ALL CHECKS PASSED` and leaves `.cache/python-mock-demo/jacoco.exec` behind (real coverage data).
+It ends with `ALL CHECKS PASSED` and leaves the agent-created `.cache/python-mock-demo/jacoco.exec` behind (coverage data is written when the JVM exits).
+Steps 3–4 toggling `$jacocoData` on and off is itself the proof that the class really was instrumented.
 
 > **Known limit**: with a JaCoCo agent in the same JVM, `mock` fails with
 > `class redefinition failed: attempted to change the schema (add/remove fields)` — class redefinition may not

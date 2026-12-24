@@ -114,7 +114,7 @@ curl -s localhost:8080/order/7                     # 先打一次，让方法真
 [arthas@1234]$ options ignore-jacoco-field true
 ```
 
-上面每一步都由下面这条命令自动跑一遍（真挂 agent、真 attach、断言字段出现/消失、检查 `jacoco.exec` 有数据）：
+上面每一步都由下面这条命令自动跑一遍（真挂 agent、真 attach、断言字段出现/消失；`jacoco.exec` 只是确认 agent 挂上了，覆盖率数据在 JVM 退出时才写）：
 
 ```bash
 python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.7.jar

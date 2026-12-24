@@ -12,7 +12,7 @@ JaCoCo 给每个被插桩的类加一个 `private static transient boolean[] $ja
 2. 一次 attach，把控制台接到应用端口
 3. `watch` 同一个方法：默认输出里没有 `$jacocoData`
 4. `options ignore-jacoco-field false` 再 `watch`：`$jacocoData` 出现，证明开关真的生效
-5. 断言 jacoco.exec 真有覆盖率数据（证明插桩确实生效，只是字段被隐藏了）
+5. 断言 JaCoCo agent 真的挂上了（jacoco.exec 已被创建；覆盖率数据在 JVM 退出时才落盘）
 
 已知边界：同一个 JVM 挂着 JaCoCo agent 时 mock 的类重定义会被 JVM 拒绝
 （attempted to change the schema），这不是本脚本的验证目标——要 mock 就别让 JaCoCo 插桩该包。
@@ -111,10 +111,10 @@ def main(argv=None):
         restored, _ = watch_once(client, app)
         check("再打开后又看不见了", "$jacocoData" not in restored, brief(restored, "REAL-7"))
 
-        step("5. 插桩确实生效：jacoco.exec 里有覆盖率数据")
-        check("JaCoCo 覆盖率文件已生成", os.path.isfile(jacoco_exec) and os.path.getsize(jacoco_exec) > 0,
-              jacoco_exec)
-        say("  (jacoco.exec: %d bytes)" % (os.path.getsize(jacoco_exec) if os.path.isfile(jacoco_exec) else 0))
+        step("5. agent 真的挂上了：jacoco.exec 已创建（数据在 JVM 退出时落盘）")
+        check("JaCoCo agent 已挂上（jacoco.exec 存在）", os.path.isfile(jacoco_exec), jacoco_exec)
+        say("  (jacoco.exec: %d bytes，JVM 退出后才写入覆盖率数据)"
+            % (os.path.getsize(jacoco_exec) if os.path.isfile(jacoco_exec) else -1))
     finally:
         if client is not None:
             try:

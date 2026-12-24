@@ -596,7 +596,8 @@ JaCoCo 用 `-javaagent` 给类插桩时会往每个类里加一个 `private stat
 python3 tools/python-mock/jacoco_field_demo.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.7.jar
 ```
 
-执行完会看到 `ALL CHECKS PASSED`，以及生成的 `.cache/python-mock-demo/jacoco.exec`（确实有覆盖率数据）。
+执行完会看到 `ALL CHECKS PASSED`，以及 agent 建出来的 `.cache/python-mock-demo/jacoco.exec`（覆盖率数据在 JVM 退出时才写入）。
+第 3、4 步能来回切换 `$jacocoData` 的可见性，本身就是"类真的被插桩了"的证据。
 
 > **已知边界**：同一个 JVM 里同时挂着 JaCoCo agent 时，`mock` 会失败——
 > `class redefinition failed: attempted to change the schema (add/remove fields)`。
