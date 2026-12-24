@@ -52,7 +52,7 @@ java -jar /path/to/arthas-plugin-0.0.6.jar
 
 ```text
 version        4.1.7
-plugin_version 0.0.6 (2026-12-24 00:07:00 +08:00)
+plugin_version 0.0.6 (2026-12-24 11:43:24 +08:00)
 ```
 
 `mock` 走 OGNL 求值，先关掉 strict（每个会话关一次即可）：
