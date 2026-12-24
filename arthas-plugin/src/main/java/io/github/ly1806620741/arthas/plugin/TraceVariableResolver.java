@@ -12,10 +12,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * mock 表达式的扩展变量解析器。
  *
  * <p>提供 {@code #traceId} 变量：从主流链路追踪组件里取出当前线程的 traceId，供 {@code --when} 条件与
- * {@code -b/-a} 表达式使用。它<strong>默认关闭</strong>，只有在该条 mock 上写了 {@code --trace-id on}
+ * {@code -b/-a} 表达式使用。它<strong>默认关闭</strong>，只有在该条 mock 上写了 {@code --trace-id}
  * 时才解析，因此不关心 traceId 的规则没有任何额外开销。</p>
  *
- * <p>它只是 {@code mock} 命令的参数（{@code --trace-id on|off|detect}、{@code --trace-id-key}），没有独立命令。
+ * <p>它只是 {@code mock} 命令的参数（{@code --trace-id}、{@code --trace-id-key}），没有独立命令。
  * 探测顺序：</p>
  * <ol>
  *   <li>MDC（logback / log4j2 等，key 依次尝试 {@code traceId}、{@code trace_id}、{@code tid}、
@@ -251,7 +251,7 @@ public final class TraceVariableResolver {
     }
 
     /**
-     * 探测当前 JVM 里可用的 trace 组件与 MDC 内容，用于 {@code mock --trace-id detect}。
+     * 探测当前 JVM 里可用的 trace 组件与 MDC 内容，用于 {@code mock --trace-id}。
      */
     public static List<String> detect() {
         return detect(null);

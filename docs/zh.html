@@ -84,7 +84,7 @@
   <section class="grid">
     <div class="card"><h4>mock</h4><p>运行中改返回值、抛异常、改入参。不重启、不发版、不改代码。</p></div>
     <div class="card"><h4>mock --when</h4><p>按 traceId 或任意 OGNL 条件分流；同一方法可挂多条规则，第一个命中的生效，都不命中就跑真实逻辑。</p></div>
-    <div class="card"><h4>#traceId</h4><p>从 MDC / OpenTelemetry / SkyWalking 里找出当前 traceId。默认关闭、零开销：哪条规则要它就加 <code>--trace-id on</code>；<code>mock --trace-id detect</code> 只探测不改状态。</p></div>
+    <div class="card"><h4>#traceId</h4><p>从 MDC / OpenTelemetry / SkyWalking 里找出当前 traceId。默认关闭、零开销：哪条规则要它就加 <code>--trace-id</code>；<code>mock --trace-id</code> 只探测不改状态。</p></div>
     <div class="card"><h4>springboot</h4><p>往应用注入 <code>/arthas/**</code>；可列出、可撤销，冲突时拒绝注册而不是覆盖你的映射。</p></div>
   </section>
 
@@ -93,7 +93,7 @@
 unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
 
 <span class="o"># 2. 增强 arthas-core.jar（原文件备份为 arthas-core.jar.bak）</span>
-java -jar /path/to/arthas-plugin-0.0.5.jar
+java -jar /path/to/arthas-plugin-0.0.6.jar
 
 <span class="o"># 3. 照常 attach，然后关掉 strict（OGNL mock 需要）</span>
 ./as.sh
@@ -112,8 +112,8 @@ curl -s localhost:8080/order/1
   <p>想保留真实逻辑、只替换结果，把 <code>-b</code> 换成 <code>-a</code>。</p>
 
   <h2 id="trace">演示二：不同 traceId 走不同 mock</h2>
-  <p><code>#traceId</code> 只在带 <code>--trace-id on</code> 的规则上生效；<code>mock --trace-id detect</code> 先告诉你这个 JVM 的 traceId 从哪来。</p>
-  <pre><span class="p">[arthas@2371]$</span> mock --trace-id detect
+  <p><code>#traceId</code> 只在带 <code>--trace-id</code> 的规则上生效；<code>mock --trace-id</code> 先告诉你这个 JVM 的 traceId 从哪来。</p>
+  <pre><span class="p">[arthas@2371]$</span> mock --trace-id
 mdc key       : &lt;auto&gt;
 MDC(slf4j)    : available, keys=[]
 OpenTelemetry : not found
@@ -121,12 +121,19 @@ SkyWalking    : not found
 resolved      : &lt;none&gt;
 <span class="c"># ^ 刚启动、还没请求时的样子：MDC 可用但空。请求带 traceId 后 resolved 会变成实际值。</span>
 
-<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id on --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new java.lang.String("VIP")'
-<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id on --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=new java.lang.String("EMPTY")'
+<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new java.lang.String("VIP")'
+<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=new java.lang.String("EMPTY")'
 <span class="p">[arthas@2371]$</span> mock --list
 <span class="c">Active mocks:</span>
-...TraceTarget#value[rule 1/2] [when=#traceId.startsWith("aaaa"), before=null, after=#this.returnObj=new java.lang.String("VIP"), json=null, exception=null, strict=false, traceId=on]
-...TraceTarget#value[rule 2/2] [when=#traceId.startsWith("bbbb"), before=null, after=#this.returnObj=new java.lang.String("EMPTY"), json=null, exception=null, strict=false, traceId=on]</pre>
+#3 ...TraceTarget#value[rule 1/2] [enabled=true, when=#traceId.startsWith("aaaa"), before=null, after=#this.returnObj=new java.lang.String("VIP"), json=null, exception=null, strict=false, traceId=on]
+#4 ...TraceTarget#value[rule 2/2] [enabled=true, when=#traceId.startsWith("bbbb"), before=null, after=#this.returnObj=new java.lang.String("EMPTY"), json=null, exception=null, strict=false, traceId=on]</pre>
+  <p>每条规则开头的 <code>#N</code> 就是 id，拿到就能对整条规则开关或删除，不用重装：</p>
+  <pre><span class="p">[arthas@2371]$</span> mock --disable 3
+<span class="c">Rule #3 disabled.</span>
+<span class="p">[arthas@2371]$</span> mock --enable 3
+<span class="c">Rule #3 enabled.</span>
+<span class="p">[arthas@2371]$</span> mock --remove 4
+<span class="c">Rule #4 removed.</span></pre>
   <div class="note">
     以上为真实 attach 抓取（<code>mvn verify</code> 制品运行）。两条规则并存；traceId 都不匹配时方法体原样执行。
   </div>
@@ -221,7 +228,7 @@ ALL CHECKS PASSED</pre>
     <tr><th>场景</th><th>真实 attach 回归</th></tr>
     <tr><td><code>-b</code> / <code>-a</code> / <code>-e</code> / <code>-j</code></td><td>✓ 响应变化或 500</td></tr>
     <tr><td><code>--when</code> 按 traceId 分流</td><td>✓ VIP / EMPTY / 原始值</td></tr>
-    <tr><td><code>mock --trace-id detect</code></td><td>✓ 打印适配器与解析结果</td></tr>
+    <tr><td><code>mock --trace-id</code></td><td>✓ 打印适配器与解析结果</td></tr>
     <tr><td><code>springboot --proxy-http</code> + AES</td><td>✓ 真实转发与解密</td></tr>
     <tr><td><code>springboot --list</code> / <code>--remove</code></td><td>✓ 撤销后 404</td></tr>
     <tr><td>与应用既有映射冲突</td><td>✓ 拒绝注册，应用 handler 正常</td></tr>

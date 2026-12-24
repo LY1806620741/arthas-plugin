@@ -171,12 +171,38 @@ class ClientTest(unittest.TestCase):
 
     def test_install_mock_opts_a_single_rule_into_trace_id(self):
         self.client.install_mock("a.B", "c", after="#this.returnObj=#traceId", trace_id=True)
-        self.assertEqual('mock a.B c --trace-id on -a \'#this.returnObj=#traceId\'',
+        self.assertEqual('mock a.B c --trace-id -a \'#this.returnObj=#traceId\'',
                          self.console.commands[-1])
 
     def test_detect_trace_id_changes_no_state(self):
         self.client.detect_trace_id()
-        self.assertEqual("mock --trace-id detect", self.console.commands[-1])
+        self.assertEqual("mock --trace-id", self.console.commands[-1])
+
+    def test_rule_ids_are_parsed_from_the_list_output(self):
+        self.console.replies["mock --list"] = ("SUCCEEDED", [
+            "Active mocks:\n"
+            "#7 demo.DemoApplication$OrderService#load[rule 1/2] [enabled=true,"
+            " when=#traceId.startsWith(\"null-\"), before=null, after=#this.returnObj=null,"
+            " json=null, exception=null, strict=false, traceId=on]\n"
+            "#8 demo.DemoApplication$OrderService#load[rule 2/2] [enabled=false, when=<always>,"
+            " before=null, after=null, json=null, exception=null, strict=false]"
+        ])
+        rules = self.client.list_rules()
+        self.assertEqual([7, 8], [rule["id"] for rule in rules])
+        self.assertEqual("demo.DemoApplication$OrderService#load", rules[0]["target"])
+        self.assertTrue(rules[0]["enabled"])
+        self.assertFalse(rules[1]["enabled"])
+        self.assertTrue(rules[0]["trace_id"])
+        self.assertEqual('#traceId.startsWith("null-")', rules[0]["when"])
+        self.assertEqual("<always>", rules[1]["when"])
+
+    def test_rule_management_by_id(self):
+        self.client.disable_rule(7)
+        self.assertEqual("mock --disable 7", self.console.commands[-1])
+        self.client.enable_rule(7)
+        self.assertEqual("mock --enable 7", self.console.commands[-1])
+        self.client.remove_rule(7)
+        self.assertEqual("mock --remove 7", self.console.commands[-1])
 
     def test_install_mock_supports_exception_json_and_regex(self):
         self.client.install_mock("a.B", "c", exception='new java.lang.IllegalStateException("boom")',

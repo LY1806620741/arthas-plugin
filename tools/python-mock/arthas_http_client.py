@@ -36,6 +36,7 @@ Usage
 """
 
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -174,7 +175,7 @@ class ArthasHttpClient(object):
         """Build one ``mock`` rule; ``trace_id=True`` opts this single rule into ``#traceId``."""
         command = "mock %s %s" % (clazz, method)
         if trace_id:
-            command += " --trace-id on"
+            command += " --trace-id"
         if regex:
             command += " --regex"
         if before is not None:
@@ -197,9 +198,49 @@ class ArthasHttpClient(object):
             return [line for line in lines[1:] if line.strip()]
         return []
 
+    _RULE_ID = re.compile(r"^#(\d+)\s+(.+?)#([^\s\[]+)(?:\[rule (\d+)/(\d+)\])?\s+\[(.*)\]$")
+
+    def list_rules(self):
+        """Structured view of ``mock --list``: id, target, enabled, when, trace_id.
+
+        The rule id is what ``--enable`` / ``--disable`` / ``--remove`` take, so a test can
+        switch one rule on or off without reinstalling anything.
+        """
+        rules = []
+        for line in self.list_mocks():
+            match = self._RULE_ID.match(line)
+            if not match:
+                rules.append({"id": None, "line": line, "enabled": None, "when": None, "trace_id": None})
+                continue
+            tail = match.group(6)
+            when = None
+            when_match = re.search(r"when=(.*?), before=", tail)
+            if when_match:
+                when = when_match.group(1)
+            rules.append({
+                "id": int(match.group(1)),
+                "target": "%s#%s" % (match.group(2), match.group(3)),
+                "rule_index": int(match.group(4)) if match.group(4) else 1,
+                "rule_total": int(match.group(5)) if match.group(5) else 1,
+                "enabled": "enabled=true" in tail,
+                "when": when,
+                "trace_id": "traceId=on" in tail,
+                "line": line,
+            })
+        return rules
+
+    def enable_rule(self, rule_id):
+        return self.exec("mock --enable %d" % int(rule_id))
+
+    def disable_rule(self, rule_id):
+        return self.exec("mock --disable %d" % int(rule_id))
+
+    def remove_rule(self, rule_id):
+        return self.exec("mock --remove %d" % int(rule_id))
+
     def detect_trace_id(self):
         """Ask the JVM where ``#traceId`` could come from; changes no mock state."""
-        return self.exec("mock --trace-id detect")
+        return self.exec("mock --trace-id")
 
     def clear_all(self):
         return self.exec("mock --clear-all")

@@ -68,11 +68,11 @@ import ognl.OgnlRuntime;
         " 11. JSON支持@type指定具体对象类型: mock com.demo.AnimalService load -j '{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}' -a '#this.returnObj=#json'\n" +
         " 12. 双层多态预解析示例(外层容器+内层元素都带@type): mock com.demo.AnimalService save -j '{\"@type\":\"com.demo.GenericListResult\",\"items\":[{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}]}' -b '#json.items[0].name=\"patched\",#this.params[0]=#json,#this.skip=false'\n" +
         " 13. 执行后抛异常: mock com.demo.PayService pay -a '#this.throwExp=new java.lang.IllegalStateException(\"支付失败\")'\n" +
-" 14. 按 traceId 分流(--trace-id on 后 #traceId 自动识别 MDC/OpenTelemetry/SkyWalking): mock com.demo.OrderService getOrder --trace-id on --when '#traceId.startsWith(\"aaaa\")' -a '#this.returnObj=new com.demo.Order(\"CASE-A\", 1)'\n" +
-" 15. 同一方法多条规则, 不同 case 不同效果: mock com.demo.OrderService getOrder --trace-id on --when '#traceId.startsWith(\"bbbb\")' -a '#this.returnObj=new com.demo.Order(\"CASE-B\", 2)'\n" +
-" 16. 把 traceId 塞进返回值: mock com.demo.OrderService getOrder --trace-id on -a '#this.returnObj=\"trace=\"+#traceId'\n" +
-" 17. 先看 traceId 藏在哪(不装规则、不改状态): mock --trace-id detect\n" +
-" 18. 关掉某条规则的解析 / 指定 MDC key: mock <class> <method> --trace-id off ... / mock ... --trace-id-key requestId --trace-id on ...\n")
+" 14. 按 traceId 分流(规则加 --trace-id 后 #traceId 自动识别 MDC/OpenTelemetry/SkyWalking): mock com.demo.OrderService getOrder --trace-id --when '#traceId.startsWith(\"aaaa\")' -a '#this.returnObj=new com.demo.Order(\"CASE-A\", 1)'\n" +
+" 15. 同一方法多条规则, 不同 case 不同效果: mock com.demo.OrderService getOrder --trace-id --when '#traceId.startsWith(\"bbbb\")' -a '#this.returnObj=new com.demo.Order(\"CASE-B\", 2)'\n" +
+" 16. 把 traceId 塞进返回值: mock com.demo.OrderService getOrder --trace-id -a '#this.returnObj=\"trace=\"+#traceId'\n" +
+" 17. 先看 traceId 藏在哪(不装规则、不改状态): mock --trace-id; 指定 MDC key: mock ... --trace-id-key requestId --trace-id\n" +
+" 18. 按 id 管理整条规则(--list 里每条开头的 #N): mock --disable 3 / mock --enable 3 / mock --remove 3\n")
 public class MockCommand extends AnnotatedCommand {
 
     private static final Logger logger = LoggerFactory.getLogger(MockCommand.class);
@@ -89,8 +89,11 @@ public class MockCommand extends AnnotatedCommand {
     private boolean list = false;
     private boolean isRegEx = false;
     private boolean verbose = false;
-    private String traceId;
+    private boolean traceId = false;
     private String traceIdKey;
+    private String enableRule;
+    private String disableRule;
+    private String removeRule;
 
     /** 另一条命令（watch/trace 或上一次 HTTP exec）刚释放会话锁时的等待上限。 */
     private static final long LOCK_WAIT_MILLIS = 2000L;
@@ -104,10 +107,10 @@ public class MockCommand extends AnnotatedCommand {
     private static final String CGLIB_MARKER = "$$EnhancerByCGLIB$$";
     private static final String STRICT_DISABLE_HINT = "mock requires `options strict false` before installation when using OGNL/JSON; current strict=true may install successfully but fail at runtime.";
 
-    @Option(longName = "trace-id")
-    @Description("Per-rule #traceId switch: on | off | detect. Off by default, so a rule that does not ask for it pays nothing; "
-            + "'detect' only prints where traceId could be read from and exits")
-    public void setTraceId(String traceId) {
+    @Option(longName = "trace-id", flag = true)
+    @Description("Only this rule resolves #traceId (off by default, other rules pay nothing). "
+            + "Without class-pattern it just prints where traceId could be read from")
+    public void setTraceId(boolean traceId) {
         this.traceId = traceId;
     }
 
@@ -115,6 +118,24 @@ public class MockCommand extends AnnotatedCommand {
     @Description("MDC key that holds the trace id, e.g. traceId / tid / requestId (default: try the common keys)")
     public void setTraceIdKey(String traceIdKey) {
         this.traceIdKey = traceIdKey;
+    }
+
+    @Option(longName = "enable")
+    @Description("Enable a whole rule by its id, e.g. --enable 3 (ids come from mock --list)")
+    public void setEnableRule(String enableRule) {
+        this.enableRule = enableRule;
+    }
+
+    @Option(longName = "disable")
+    @Description("Disable a whole rule by its id, e.g. --disable 3 (the rule stays listed, but stops matching)")
+    public void setDisableRule(String disableRule) {
+        this.disableRule = disableRule;
+    }
+
+    @Option(longName = "remove")
+    @Description("Delete a whole rule by its id, e.g. --remove 3")
+    public void setRemoveRule(String removeRule) {
+        this.removeRule = removeRule;
     }
 
     @Argument(index = 0, argName = "class-pattern", required = false)
@@ -160,7 +181,7 @@ public class MockCommand extends AnnotatedCommand {
     }
 
     @Option(shortName = "w", longName = "when")
-    @Description("Conditional OGNL expression: the rule only takes effect when it evaluates to true, e.g. --when '#traceId.startsWith(\"aaaa\")' (needs --trace-id on). "
+    @Description("Conditional OGNL expression: the rule only takes effect when it evaluates to true, e.g. --when '#traceId.startsWith(\"aaaa\")' (needs --trace-id). "
             + "Rules are matched in registration order; a rule without --when works as fallback")
     public void setWhenOgnl(String whenOgnl) {
         this.whenOgnl = whenOgnl;
@@ -222,7 +243,7 @@ public class MockCommand extends AnnotatedCommand {
         return isRegEx;
     }
 
-    public String getTraceId() {
+    public boolean isTraceId() {
         return traceId;
     }
 
@@ -232,11 +253,7 @@ public class MockCommand extends AnnotatedCommand {
 
     /** 该规则是否要求解析 {@code #traceId}（默认不要求，零开销）。 */
     private boolean ruleTraceIdEnabled() {
-        if (traceId == null) {
-            return false;
-        }
-        String mode = traceId.trim();
-        return "on".equalsIgnoreCase(mode) || "true".equalsIgnoreCase(mode);
+        return traceId;
     }
 
     public boolean isVerbose() {
@@ -302,38 +319,30 @@ public class MockCommand extends AnnotatedCommand {
             Instrumentation inst = session.getInstrumentation();
             Class<?> runtimeAdviceClass = ensureAdviceClassesVisible(inst);
 
-            boolean detectTraceId = false;
-            boolean ruleTraceId = false;
-            if (traceId != null && !traceId.trim().isEmpty()) {
-                String mode = traceId.trim().toLowerCase(java.util.Locale.ROOT);
-                if ("detect".equals(mode)) {
-                    detectTraceId = true;
-                } else if ("on".equals(mode) || "true".equals(mode)) {
-                    ruleTraceId = true;
-                } else if (!"off".equals(mode) && !"false".equals(mode)) {
-                    process.end(-1, "--trace-id expects on, off or detect, but got: " + traceId);
-                    return;
-                }
-            }
             if (traceIdKey != null && !traceIdKey.trim().isEmpty()) {
                 TraceVariableResolver.setPreferredMdcKey(traceIdKey);
             }
-            if (detectTraceId && classPattern != null) {
-                process.end(-1, "--trace-id detect does not take class-pattern/method-pattern.");
-                return;
-            }
-            if (detectTraceId && !list && !clear && !clearAll) {
-                // 直接用 end() 返回文本：telnet 与 HTTP exec 两条通道都能拿到
-                process.end(0, String.join("\n", TraceVariableResolver.detect(inst)));
+
+            // 按 id 管理整条规则：--enable / --disable / --remove
+            String ruleOp = firstRuleManagementOption();
+            if (ruleOp != null) {
+                process.end(0, applyRuleManagement(runtimeAdviceClass, ruleOp));
                 return;
             }
 
+            // --list 与单独 --trace-id（不带 class-pattern）单独处理，不装规则
+            boolean detectTraceId = traceId && classPattern == null && !clear && !clearAll;
             if (list) {
                 String listed = formatMockList(describeRuntimeMocks(runtimeAdviceClass));
                 if (detectTraceId) {
                     listed = listed + "\n" + String.join("\n", TraceVariableResolver.detect(inst));
                 }
                 process.end(0, listed);
+                return;
+            }
+            if (detectTraceId) {
+                // 直接用 end() 返回文本：telnet 与 HTTP exec 两条通道都能拿到
+                process.end(0, String.join("\n", TraceVariableResolver.detect(inst)));
                 return;
             }
 
@@ -454,6 +463,72 @@ public class MockCommand extends AnnotatedCommand {
         }
         Method method = runtimeAdviceClass.getMethod("describeMocks");
         return (List<String>) method.invoke(null);
+    }
+
+    /** 同一时刻只允许一种按 id 的操作，返回 "enable"/"disable"/"remove" 或 null。 */
+    private String firstRuleManagementOption() {
+        String found = null;
+        int count = 0;
+        if (enableRule != null && !enableRule.trim().isEmpty()) {
+            found = "enable";
+            count++;
+        }
+        if (disableRule != null && !disableRule.trim().isEmpty()) {
+            found = "disable";
+            count++;
+        }
+        if (removeRule != null && !removeRule.trim().isEmpty()) {
+            found = "remove";
+            count++;
+        }
+        if (count > 1) {
+            return "conflict";
+        }
+        return found;
+    }
+
+    private String applyRuleManagement(Class<?> runtimeAdviceClass, String ruleOp) {
+        if ("conflict".equals(ruleOp)) {
+            return "--enable / --disable / --remove cannot be combined.";
+        }
+        String rawId = "enable".equals(ruleOp) ? enableRule : ("disable".equals(ruleOp) ? disableRule : removeRule);
+        long ruleId;
+        try {
+            ruleId = Long.parseLong(rawId.trim());
+        } catch (NumberFormatException e) {
+            return "rule id must be a number, e.g. --" + ruleOp + " 3";
+        }
+        try {
+            if ("remove".equals(ruleOp)) {
+                return removeRuleOnRuntime(runtimeAdviceClass, ruleId)
+                        ? "Rule #" + ruleId + " removed."
+                        : "No rule #" + ruleId + ". Run mock --list to see ids.";
+            }
+            boolean enabled = "enable".equals(ruleOp);
+            return setRuleEnabledOnRuntime(runtimeAdviceClass, ruleId, enabled)
+                    ? "Rule #" + ruleId + (enabled ? " enabled." : " disabled.")
+                    : "No rule #" + ruleId + ". Run mock --list to see ids.";
+        } catch (ReflectiveOperationException e) {
+            return "Failed to update rule #" + ruleId + ": " + e.getMessage();
+        }
+    }
+
+    private static boolean setRuleEnabledOnRuntime(Class<?> runtimeAdviceClass, long ruleId, boolean enabled)
+            throws ReflectiveOperationException {
+        if (runtimeAdviceClass == OgnlMockAdvice.class) {
+            return OgnlMockAdvice.setRuleEnabled(ruleId, enabled);
+        }
+        Method method = runtimeAdviceClass.getMethod("setRuleEnabled", long.class, boolean.class);
+        return Boolean.TRUE.equals(method.invoke(null, ruleId, enabled));
+    }
+
+    private static boolean removeRuleOnRuntime(Class<?> runtimeAdviceClass, long ruleId)
+            throws ReflectiveOperationException {
+        if (runtimeAdviceClass == OgnlMockAdvice.class) {
+            return OgnlMockAdvice.removeRule(ruleId);
+        }
+        Method method = runtimeAdviceClass.getMethod("removeRule", long.class);
+        return Boolean.TRUE.equals(method.invoke(null, ruleId));
     }
 
     private static String formatMockList(List<String> mockLines) {
@@ -618,6 +693,10 @@ public class MockCommand extends AnnotatedCommand {
 
         static Map<Class<?>, Map<String, List<MockConfig>>> mockCommands = new ConcurrentHashMap<>();
 
+        /** 规则 id 自增序号：--list 里显示，用来按条 --enable / --disable / --remove。 */
+        private static final java.util.concurrent.atomic.AtomicLong RULE_ID_SEQ =
+                new java.util.concurrent.atomic.AtomicLong();
+
         /**
          * 注册一条 mock 规则。
          *
@@ -630,16 +709,23 @@ public class MockCommand extends AnnotatedCommand {
                     key -> new ConcurrentHashMap<>());
             methodMocks.compute(methodPattern, (method, existing) -> {
                 List<MockConfig> rules = existing == null ? new ArrayList<>() : new ArrayList<>(existing);
+                long ruleId = -1L;
                 if (StringUtils.isBlank(whenOgnl)) {
                     rules.clear();
                 } else {
                     for (int i = rules.size() - 1; i >= 0; i--) {
                         if (whenOgnl.equals(rules.get(i).getWhenOgnl())) {
+                            // 同一条 --when 再写一次是替换：沿用原 id，脚本里可以继续按 id 开关
+                            ruleId = rules.get(i).getId();
                             rules.remove(i);
                         }
                     }
                 }
-                rules.add(new MockConfig(beforeOgnl, afterOgnl, jsonPayload, exceptionOgnl, whenOgnl, strict, traceId));
+                if (ruleId < 0) {
+                    ruleId = RULE_ID_SEQ.incrementAndGet();
+                }
+                rules.add(new MockConfig(ruleId, beforeOgnl, afterOgnl, jsonPayload, exceptionOgnl, whenOgnl, strict,
+                        traceId));
                 return rules;
             });
         }
@@ -664,10 +750,11 @@ public class MockCommand extends AnnotatedCommand {
                     List<MockConfig> rules = methodEntry.getValue();
                     for (int i = 0; i < rules.size(); i++) {
                         MockConfig config = rules.get(i);
-                        String prefix = className + "#" + methodEntry.getKey()
+                        String prefix = "#" + config.getId() + " " + className + "#" + methodEntry.getKey()
                                 + (rules.size() > 1 ? "[rule " + (i + 1) + "/" + rules.size() + "]" : "");
                         lines.add(prefix
-                                + " [when=" + (config.getWhenOgnl() == null ? "<always>" : config.getWhenOgnl())
+                                + " [enabled=" + config.isEnabled()
+                                + ", when=" + (config.getWhenOgnl() == null ? "<always>" : config.getWhenOgnl())
                                 + ", before=" + config.getBeforeOgnl()
                                 + ", after=" + config.getAfterOgnl()
                                 + ", json=" + config.getJsonPayload()
@@ -677,8 +764,67 @@ public class MockCommand extends AnnotatedCommand {
                     }
                 }
             }
-            Collections.sort(lines);
+            lines.sort((left, right) -> {
+                long leftId = ruleIdOf(left);
+                long rightId = ruleIdOf(right);
+                return leftId == rightId ? left.compareTo(right) : Long.compare(leftId, rightId);
+            });
             return lines;
+        }
+
+        private static long ruleIdOf(String line) {
+            if (line == null || !line.startsWith("#")) {
+                return Long.MAX_VALUE;
+            }
+            int space = line.indexOf(' ');
+            if (space <= 1) {
+                return Long.MAX_VALUE;
+            }
+            try {
+                return Long.parseLong(line.substring(1, space));
+            } catch (NumberFormatException e) {
+                return Long.MAX_VALUE;
+            }
+        }
+
+        /** 按 id 打开/关闭整条规则；返回是否找到该规则。 */
+        public static boolean setRuleEnabled(long ruleId, boolean enabled) {
+            for (MockConfig config : allRules()) {
+                if (config.getId() == ruleId) {
+                    config.setEnabled(enabled);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** 按 id 删除整条规则；返回是否找到该规则。 */
+        public static boolean removeRule(long ruleId) {
+            boolean removed = false;
+            for (Map.Entry<Class<?>, Map<String, List<MockConfig>>> classEntry : mockCommands.entrySet()) {
+                for (Map.Entry<String, List<MockConfig>> methodEntry : classEntry.getValue().entrySet()) {
+                    List<MockConfig> rules = methodEntry.getValue();
+                    synchronized (rules) {
+                        for (int i = rules.size() - 1; i >= 0; i--) {
+                            if (rules.get(i).getId() == ruleId) {
+                                rules.remove(i);
+                                removed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            return removed;
+        }
+
+        private static List<MockConfig> allRules() {
+            List<MockConfig> all = new ArrayList<>();
+            for (Map<String, List<MockConfig>> methodMocks : mockCommands.values()) {
+                for (List<MockConfig> rules : methodMocks.values()) {
+                    all.addAll(rules);
+                }
+            }
+            return all;
         }
 
         public static boolean isSkipped(OgnlContext ognlContext) {
@@ -850,7 +996,7 @@ public class MockCommand extends AnnotatedCommand {
          * mock 表达式规范化：
          * <ul>
          *   <li>{@code #json} -&gt; {@code #this.json}</li>
-         *   <li>{@code #traceId} -&gt; {@code #this.traceId}（仅当该条 mock 带 {@code --trace-id on} 时才会被解析）</li>
+         *   <li>{@code #traceId} -&gt; {@code #this.traceId}（仅当该条 mock 带 {@code --trace-id} 时才会被解析）</li>
          *   <li>{@code .startswith(} / {@code .endswith(} -&gt; {@code .startsWith(} / {@code .endsWith(}</li>
          * </ul>
          */
@@ -1061,6 +1207,9 @@ public class MockCommand extends AnnotatedCommand {
                 return null;
             }
             for (MockConfig rule : rules) {
+                if (!rule.isEnabled()) {
+                    continue;
+                }
                 String whenOgnl = rule.getWhenOgnl();
                 if (whenOgnl == null || whenOgnl.trim().isEmpty()) {
                     return rule;
@@ -1113,9 +1262,12 @@ public class MockCommand extends AnnotatedCommand {
             private final String whenOgnl;
             private final boolean strict;
             private final boolean traceId;
+            private final long id;
+            private volatile boolean enabled = true;
 
-            private MockConfig(String beforeOgnl, String afterOgnl, String jsonPayload, String exceptionOgnl,
+            private MockConfig(long id, String beforeOgnl, String afterOgnl, String jsonPayload, String exceptionOgnl,
                     String whenOgnl, boolean strict, boolean traceId) {
+                this.id = id;
                 this.beforeOgnl = beforeOgnl;
                 this.afterOgnl = afterOgnl;
                 this.jsonPayload = jsonPayload;
@@ -1151,6 +1303,18 @@ public class MockCommand extends AnnotatedCommand {
 
             private boolean usesTraceId() {
                 return traceId;
+            }
+
+            private long getId() {
+                return id;
+            }
+
+            private boolean isEnabled() {
+                return enabled;
+            }
+
+            private void setEnabled(boolean enabled) {
+                this.enabled = enabled;
             }
         }
 

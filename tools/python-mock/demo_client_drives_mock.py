@@ -126,7 +126,27 @@ def main(argv=None):
         check("只有开启的规则带 traceId=on 标记",
               all("traceId=on" in rule for rule in rules), " | ".join(rules))
 
-        step("5. 客户端清理，行为回到真实逻辑")
+        step("5. 按规则 id 关闭 / 打开 / 删除整条规则（不重装）")
+        rules = client.list_rules()
+        check("HTTP 返回的规则带 id", all(rule["id"] for rule in rules),
+              " | ".join(str(rule["id"]) for rule in rules))
+        first_id = rules[0]["id"]
+        check("--disable 生效", "disabled." in client.disable_rule(first_id).text,
+              client.list_rules()[0]["line"])
+        status, body = http(app.url("/order/7"), trace="null-1")
+        check("关闭后该规则不再命中，回真实值", status == 200 and "REAL-7" in body, body.strip())
+        check("--list 里能看到 enabled=false",
+              any(rule["id"] == first_id and rule["enabled"] is False for rule in client.list_rules()),
+              client.list_rules()[0]["line"])
+        client.enable_rule(first_id)
+        status, body = http(app.url("/order/7"), trace="null-1")
+        check("打开后规则重新生效", status == 200 and "REAL-7" not in body, "status=%d" % status)
+        check("--remove 生效", "removed." in client.remove_rule(first_id).text,
+              client.list_rules()[0]["line"] if client.list_rules() else "<empty>")
+        status, body = http(app.url("/order/7"), trace="null-1")
+        check("删除后该规则不再命中", status == 200 and "REAL-7" in body, body.strip())
+
+        step("6. 客户端清理，行为回到真实逻辑")
         client.clear_all()
         check("mock --list 变空", client.list_mocks() == [])
         status, body = http(app.url("/order/7"), trace="null-1")
@@ -134,7 +154,7 @@ def main(argv=None):
         status, body = http(app.url("/order/7"), trace="boom-1")
         check("清空后 trace=boom-1 不再抛异常", status == 200 and "REAL-7" in body, body.strip())
 
-        step("6. 同一条链路走密文（/diag/** --encrypt）")
+        step("7. 同一条链路走密文（/diag/** --encrypt）")
         encrypted_client = ArthasHttpClient(app.url(ENC_CONSOLE_PREFIX), key=KEY, iv=IV, timeout=40)
         check("密文通道 version", encrypted_client.version().startswith("4.1."), encrypted_client.version())
         check("密文通道 mock --list", encrypted_client.list_mocks() == [])
@@ -151,7 +171,7 @@ def main(argv=None):
               '"state"' in aes.decrypt_b64(raw, KEY, IV).decode("utf-8"),
               aes.decrypt_b64(raw, KEY, IV).decode("utf-8")[:80])
 
-        step("7. 由客户端自己撤销路由，再卸载 Arthas")
+        step("8. 由客户端自己撤销路由，再卸载 Arthas")
         encrypted_client.remove_proxy_route(ENC_CONSOLE_ROUTE)
         status, _ = http(app.url(ENC_CONSOLE_PREFIX + "/api"), method="POST", data=b"{}")
         check("撤销后密文通道 404", status == 404, "status=%d" % status)

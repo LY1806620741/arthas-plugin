@@ -86,7 +86,7 @@
   <section class="grid">
     <div class="card"><h4>mock</h4><p>Return a fake value, throw a fake exception, or rewrite arguments. No restart, no redeploy.</p></div>
     <div class="card"><h4>mock --when</h4><p>Route by trace id or any OGNL condition. Many rules per method; first match wins, no match runs the real body.</p></div>
-    <div class="card"><h4>#traceId</h4><p>Finds the current trace id from MDC / OpenTelemetry / SkyWalking. Off by default and free unless asked: one rule opts in with <code>--trace-id on</code>; <code>mock --trace-id detect</code> only probes.</p></div>
+    <div class="card"><h4>#traceId</h4><p>Finds the current trace id from MDC / OpenTelemetry / SkyWalking. Off by default and free unless asked: one rule opts in with <code>--trace-id</code>; <code>mock --trace-id</code> only probes.</p></div>
     <div class="card"><h4>springboot</h4><p>Injects <code>/arthas/**</code> into your Spring MVC app. List it, remove it, never clobber your own mapping.</p></div>
   </section>
 
@@ -95,7 +95,7 @@
 unzip arthas-bin.zip -d arthas &amp;&amp; cd arthas
 
 <span class="o"># 2. patch arthas-core.jar (original kept as arthas-core.jar.bak)</span>
-java -jar /path/to/arthas-plugin-0.0.5.jar
+java -jar /path/to/arthas-plugin-0.0.6.jar
 
 <span class="o"># 3. attach as usual, then disable strict mode for OGNL</span>
 ./as.sh
@@ -114,9 +114,9 @@ curl -s localhost:8080/order/1
   <p>Want the real logic to run and only the result replaced? Use <code>-a</code> instead of <code>-b</code>.</p>
 
   <h2 id="trace">Demo 2 — different answers for different trace ids</h2>
-  <p><code>#traceId</code> only works on rules that ask for it with <code>--trace-id on</code>.
-  <code>mock --trace-id detect</code> first tells you where this JVM keeps the id:</p>
-  <pre><span class="p">[arthas@2371]$</span> mock --trace-id detect
+  <p><code>#traceId</code> only works on rules that ask for it with <code>--trace-id</code>.
+  <code>mock --trace-id</code> first tells you where this JVM keeps the id:</p>
+  <pre><span class="p">[arthas@2371]$</span> mock --trace-id
 mdc key       : &lt;auto&gt;
 MDC(slf4j)    : available, keys=[]
 OpenTelemetry : not found
@@ -124,12 +124,20 @@ SkyWalking    : not found
 resolved      : &lt;none&gt;
 <span class="c"># ^ 刚启动、还没请求时的样子：MDC 可用但空。请求带 trace id 后 resolved 会变成实际值。</span>
 
-<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id on --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new java.lang.String("VIP")'
-<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id on --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=new java.lang.String("EMPTY")'
+<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new java.lang.String("VIP")'
+<span class="p">[arthas@2371]$</span> mock ...TraceTarget value --trace-id --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=new java.lang.String("EMPTY")'
 <span class="p">[arthas@2371]$</span> mock --list
 <span class="c">Active mocks:</span>
-...TraceTarget#value[rule 1/2] [when=#traceId.startsWith("aaaa"), before=null, after=#this.returnObj=new java.lang.String("VIP"), json=null, exception=null, strict=false, traceId=on]
-...TraceTarget#value[rule 2/2] [when=#traceId.startsWith("bbbb"), before=null, after=#this.returnObj=new java.lang.String("EMPTY"), json=null, exception=null, strict=false, traceId=on]</pre>
+#3 ...TraceTarget#value[rule 1/2] [enabled=true, when=#traceId.startsWith("aaaa"), before=null, after=#this.returnObj=new java.lang.String("VIP"), json=null, exception=null, strict=false, traceId=on]
+#4 ...TraceTarget#value[rule 2/2] [enabled=true, when=#traceId.startsWith("bbbb"), before=null, after=#this.returnObj=new java.lang.String("EMPTY"), json=null, exception=null, strict=false, traceId=on]</pre>
+  <p>The <code>#N</code> in front of each rule is its id: with it you can toggle or delete the whole rule
+  without reinstalling anything:</p>
+  <pre><span class="p">[arthas@2371]$</span> mock --disable 3
+<span class="c">Rule #3 disabled.</span>
+<span class="p">[arthas@2371]$</span> mock --enable 3
+<span class="c">Rule #3 enabled.</span>
+<span class="p">[arthas@2371]$</span> mock --remove 4
+<span class="c">Rule #4 removed.</span></pre>
   <div class="note">
     Captured from a real attach (<code>mvn verify</code> artifact run). Both rules coexist;
     requests whose trace id matches neither condition execute the original method body untouched.
@@ -228,7 +236,7 @@ ALL CHECKS PASSED</pre>
     <tr><th>Scenario</th><th>Real attach</th></tr>
     <tr><td><code>-b</code> / <code>-a</code> / <code>-e</code> / <code>-j</code></td><td>✓ response or 500 changes</td></tr>
     <tr><td><code>--when</code> multi-rule routing by trace id</td><td>✓ VIP / EMPTY / original</td></tr>
-    <tr><td><code>mock --trace-id detect</code></td><td>✓ prints adapters and resolved id</td></tr>
+    <tr><td><code>mock --trace-id</code></td><td>✓ prints adapters and resolved id</td></tr>
     <tr><td><code>springboot --proxy-http</code> + AES</td><td>✓ forwards and decrypts</td></tr>
     <tr><td><code>springboot --list</code> / <code>--remove</code></td><td>✓ 404 after removal</td></tr>
     <tr><td>Route conflicts with app mapping</td><td>✓ rejected, app handler intact</td></tr>

@@ -756,7 +756,7 @@ public class MockCommandTest {
     }
 
     @Test
-    @DisplayName("--trace-id on 后 #traceId 可用于 --when 与 -a；不开启时零开销且不解析")
+    @DisplayName("--trace-id 后 #traceId 可用于 --when 与 -a；不开启时零开销且不解析")
     void testTraceVariableInWhenAndAfterExpression() throws Throwable {
         Instrumentation instrumentation = installInstrumentation();
 
@@ -766,12 +766,12 @@ public class MockCommandTest {
             org.slf4j.MDC.put("traceId", "aaaa-1");
             MockCommand ruleA = buildWhenMockCommand(CaseTarget.class.getName(), "value",
                     "#traceId.startsWith(\"aaaa\")", "#this.returnObj=\"trace-a:\"+#this.traceId");
-            ruleA.setTraceId("on");
+            ruleA.setTraceId(true);
             ruleA.process(mockCommandProcess(instrumentation));
             org.slf4j.MDC.put("traceId", "bbbb-2");
             MockCommand ruleB = buildWhenMockCommand(CaseTarget.class.getName(), "value",
                     "#traceId.startswith(\"bbbb\")", "#this.returnObj=\"trace-b:\"+#traceId");
-            ruleB.setTraceId("on");
+            ruleB.setTraceId(true);
             ruleB.process(mockCommandProcess(instrumentation));
 
             org.slf4j.MDC.put("traceId", "aaaa-1");
@@ -816,7 +816,88 @@ public class MockCommandTest {
     }
 
     @Test
-    @DisplayName("mock --trace-id detect 的探测输出与按条开启的 --list 标记")
+    @DisplayName("--list 带规则 id，可按 id 关闭 / 打开 / 删除整条规则")
+    void testRuleIdsAndToggleByRuleId() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+        CaseTarget target = new CaseTarget();
+        try {
+            MockCommand first = buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0] == \"a\"", "#this.returnObj=\"case-a\"");
+            first.process(mockCommandProcess(instrumentation));
+            MockCommand second = buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0] == \"b\"", "#this.returnObj=\"case-b\"");
+            second.process(mockCommandProcess(instrumentation));
+
+            List<String> lines = caseRuleLines();
+            Assertions.assertEquals(2, lines.size(), () -> String.join("\n", lines));
+            Assertions.assertTrue(lines.get(0).startsWith("#"), () -> lines.get(0));
+            Assertions.assertTrue(lines.get(0).contains("enabled=true"), () -> lines.get(0));
+            long idA = ruleIdOf(lines, "case-a");
+            long idB = ruleIdOf(lines, "case-b");
+
+            // 同一条 --when 再写一次是替换，id 保持不变
+            MockCommand replace = buildWhenMockCommand(CaseTarget.class.getName(), "value",
+                    "#this.params[0] == \"a\"", "#this.returnObj=\"case-a2\"");
+            replace.process(mockCommandProcess(instrumentation));
+            Assertions.assertEquals(2, caseRuleLines().size());
+            Assertions.assertEquals(idA, ruleIdOf(caseRuleLines(), "case-a2"),
+                    "替换同一条 --when 时应沿用原 id");
+
+            Assertions.assertEquals("case-a2", target.value("a"));
+
+            MockCommand disable = new MockCommand();
+            disable.setDisableRule(String.valueOf(idA));
+            disable.process(mockCommandProcess(instrumentation));
+            Assertions.assertEquals("origin:a", target.value("a"), "关闭后这条规则不应再生效");
+            Assertions.assertEquals("case-b", target.value("b"), "关闭一条规则不应影响其它规则");
+            Assertions.assertTrue(caseRuleLines().stream()
+                    .anyMatch(line -> line.startsWith("#" + idA + " ") && line.contains("enabled=false")));
+
+            MockCommand enable = new MockCommand();
+            enable.setEnableRule(String.valueOf(idA));
+            enable.process(mockCommandProcess(instrumentation));
+            Assertions.assertEquals("case-a2", target.value("a"), "打开后规则应重新生效");
+
+            MockCommand remove = new MockCommand();
+            remove.setRemoveRule(String.valueOf(idB));
+            remove.process(mockCommandProcess(instrumentation));
+            List<String> left = caseRuleLines();
+            Assertions.assertEquals(1, left.size(), () -> String.join("\n", left));
+            Assertions.assertEquals("origin:b", target.value("b"), "删除后这条规则不应再生效");
+
+            MockCommand removeMissing = new MockCommand();
+            removeMissing.setRemoveRule("999999");
+            CommandProcess missingProcess = mockCommandProcess(instrumentation);
+            removeMissing.process(missingProcess);
+            Mockito.verify(missingProcess).end(Mockito.eq(0), Mockito.argThat(message ->
+                    message != null && message.contains("No rule #999999")));
+        } finally {
+            clearMock(instrumentation, CaseTarget.class.getName(), "value");
+        }
+    }
+
+    /** 只看本用例的规则：规则 id 是 JVM 级自增，其它用例的规则也会出现在 --list 里。 */
+    private static List<String> caseRuleLines() {
+        List<String> filtered = new ArrayList<>();
+        for (String line : MockCommand.OgnlMockAdvice.describeMocks()) {
+            if (line.contains("CaseTarget#value")) {
+                filtered.add(line);
+            }
+        }
+        return filtered;
+    }
+
+    private static long ruleIdOf(List<String> lines, String marker) {
+        for (String line : lines) {
+            if (line.contains(marker)) {
+                return Long.parseLong(line.substring(1, line.indexOf(' ')));
+            }
+        }
+        throw new AssertionError("未找到包含 " + marker + " 的规则行: " + String.join("\n", lines));
+    }
+
+    @Test
+    @DisplayName("mock --trace-id 的探测输出与按条开启的 --list 标记")
     void testTraceDetectAndListFooter() throws Throwable {
         TraceVariableResolver.setPreferredMdcKey("tid");
         try {
@@ -835,10 +916,10 @@ public class MockCommandTest {
                         .process(mockCommandProcess(instrumentation));
                 Assertions.assertEquals("origin:x", target.value("x"), "#traceId 默认关闭，条件规则不应命中原逻辑");
 
-                // 显式 --trace-id on 后才解析，并且在 --list 里能看到 traceId=on
+                // 显式 --trace-id 后才解析，并且在 --list 里能看到 traceId=on
                 MockCommand traced = buildWhenMockCommand(CaseTarget.class.getName(), "value",
                         "#traceId.startsWith(\"aaaa\")", "#this.returnObj=\"should-not-happen\"");
-                traced.setTraceId("off");
+                traced.setTraceId(false);
                 traced.process(mockCommandProcess(instrumentation));
                 MockCommand listed = new MockCommand();
                 listed.setList(true);
@@ -850,9 +931,9 @@ public class MockCommandTest {
 
                 MockCommand enabled = buildWhenMockCommand(CaseTarget.class.getName(), "value",
                         "#traceId.startsWith(\"traced\")", "#this.returnObj=\"traced\"");
-                enabled.setTraceId("on");
+                enabled.setTraceId(true);
                 enabled.process(mockCommandProcess(instrumentation));
-                Assertions.assertEquals("traced", target.value("x"), "--trace-id on 后应命中");
+                Assertions.assertEquals("traced", target.value("x"), "--trace-id 后应命中");
                 CommandProcess listTraceProcess = mockCommandProcess(instrumentation);
                 listed.process(listTraceProcess);
                 Mockito.verify(listTraceProcess).end(Mockito.eq(0), Mockito.argThat(message ->

@@ -114,9 +114,9 @@ class MockCommandCliParsingTest {
         Assertions.assertEquals("#traceId.startsWith(\"bbbb\")", longOption.getWhenOgnl());
 
         MockCommand traceOptions = parse("demo.MathGame", "primeFactors",
-                "--trace-id-key", "tid", "--trace-id", "on", "-b", "#this.returnObj=null");
+                "--trace-id-key", "tid", "--trace-id", "-b", "#this.returnObj=null");
         Assertions.assertEquals("tid", traceOptions.getTraceIdKey());
-        Assertions.assertEquals("on", traceOptions.getTraceId());
+        Assertions.assertTrue(traceOptions.isTraceId());
     }
 
     private static MockCommand parse(String... args) {

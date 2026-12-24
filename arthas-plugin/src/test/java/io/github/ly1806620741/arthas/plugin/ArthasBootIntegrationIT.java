@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import java.util.regex.Matcher;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -657,7 +658,7 @@ class ArthasBootIntegrationIT {
     }
 
     @Test
-    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 --trace-id on 的 #traceId 变量与 --when 多规则按 traceId 分流")
+    @DisplayName("使用 original 插件增强官方 arthas-core 后验证 --trace-id 的 #traceId 变量与 --when 多规则按 traceId 分流")
     void artifactRegressionShouldSwitchMockCaseByTraceId() throws Exception {
         PreparedArtifact artifact = prepareEnhancedArtifact("arthas-vtrace-regression-");
         Path tempDir = artifact.tempDir;
@@ -685,10 +686,10 @@ class ArthasBootIntegrationIT {
                     () -> "关闭 strict 模式失败，输出:\n" + strictResult.output);
 
             String traceTarget = ArthasSpringBootProxyTargetApp.TraceTarget.class.getName();
-            String mockCommand = "mock --trace-id detect;"
-                    + "mock " + traceTarget + " value --trace-id on --when '#traceId.startsWith(\"aaaa\")'"
+            String mockCommand = "mock --trace-id;"
+                    + "mock " + traceTarget + " value --trace-id --when '#traceId.startsWith(\"aaaa\")'"
                     + " -a '#this.returnObj=new java.lang.String(\"case-aaaa\")';"
-                    + "mock " + traceTarget + " value --trace-id on --when '#traceId.startswith(\"bbbb\")'"
+                    + "mock " + traceTarget + " value --trace-id --when '#traceId.startswith(\"bbbb\")'"
                     + " -a '#this.returnObj=new java.lang.String(\"case-bbbb\")';"
                     + "mock --list";
             ProcessResult mockResult = runArthasBootCommand(
@@ -696,13 +697,13 @@ class ArthasBootIntegrationIT {
                     tempDir.resolve("vtrace-attach.log"), Duration.ofSeconds(90));
 
             Assertions.assertEquals(0, mockResult.exitCode,
-                    () -> "执行 mock --trace-id detect / --when 规则失败，输出:\n" + mockResult.output);
+                    () -> "执行 mock --trace-id / --when 规则失败，输出:\n" + mockResult.output);
             Assertions.assertFalse(mockResult.output.contains("command not found"),
                     () -> "mock 命令未生效，输出:\n" + mockResult.output);
             Assertions.assertTrue(mockResult.output.contains("mdc key") && mockResult.output.contains("resolved"),
-                    () -> "mock --trace-id detect 未输出 #traceId 解析结果:\n" + mockResult.output);
+                    () -> "mock --trace-id 未输出 #traceId 解析结果:\n" + mockResult.output);
             Assertions.assertTrue(mockResult.output.contains("MDC(slf4j)"),
-                    () -> "mock --trace-id detect 未输出 MDC 探测结果:\n" + mockResult.output);
+                    () -> "mock --trace-id 未输出 MDC 探测结果:\n" + mockResult.output);
             Assertions.assertTrue(mockResult.output.contains("rule 1/2")
                             && mockResult.output.contains("rule 2/2")
                             && mockResult.output.contains("when=#traceId.startsWith(\"aaaa\")")
@@ -717,7 +718,7 @@ class ArthasBootIntegrationIT {
                     "traceId 不匹配任何条件时应执行原始逻辑");
 
             String whenBeforeCommand = "mock " + traceTarget + " value --clear;"
-                    + "mock " + traceTarget + " value --trace-id on --when '#traceId.startsWith(\"kkkk\")'"
+                    + "mock " + traceTarget + " value --trace-id --when '#traceId.startsWith(\"kkkk\")'"
                     + " -b '#this.returnObj=new java.lang.String(\"before-case\")';mock --list";
             ProcessResult whenBeforeResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, whenBeforeCommand,
@@ -735,7 +736,7 @@ class ArthasBootIntegrationIT {
                     "--when 与 -b 组合下条件不命中时应执行原始逻辑");
 
             String traceEchoCommand = "mock " + traceTarget + " value --clear;"
-                    + "mock " + traceTarget + " value --trace-id on -a '#this.returnObj=\"trace=\"+#this.traceId';mock --list";
+                    + "mock " + traceTarget + " value --trace-id -a '#this.returnObj=\"trace=\"+#this.traceId';mock --list";
             ProcessResult traceEchoResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, traceEchoCommand,
                     tempDir.resolve("vtrace-echo.log"), Duration.ofSeconds(90));
@@ -755,6 +756,107 @@ class ArthasBootIntegrationIT {
             deleteRecursively(tempDir);
         }
     }
+
+    @Test
+    @DisplayName("真实 attach 下 --list 返回规则 id，可按 id 关闭 / 打开 / 删除整条规则")
+    void artifactRegressionShouldToggleRulesByRuleId() throws Exception {
+        PreparedArtifact artifact = prepareEnhancedArtifact("arthas-rule-id-");
+        Path tempDir = artifact.tempDir;
+        Process springBootProcess = null;
+        try {
+            int appPort = findFreePort();
+            springBootProcess = launchSpringBootProxyTargetApp(artifact.moduleDir,
+                    tempDir.resolve("rule-id-app.log"), appPort);
+            String targetPid = processId(springBootProcess);
+            waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/sample"), "sample", Duration.ofSeconds(40));
+
+            URL traceAUrl = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=aaaa-1");
+            URL traceBUrl = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=bbbb-2");
+            int telnetPort = findFreePort();
+            ProcessResult strictResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "options strict false",
+                    tempDir.resolve("rule-id-options.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, strictResult.exitCode,
+                    () -> "关闭 strict 模式失败，输出:\n" + strictResult.output);
+
+            String traceTarget = ArthasSpringBootProxyTargetApp.TraceTarget.class.getName();
+            ProcessResult installResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid,
+                    "mock " + traceTarget + " value --trace-id --when '#traceId.startsWith(\"aaaa\")'"
+                            + " -a '#this.returnObj=new java.lang.String(\"case-aaaa\")';"
+                            + "mock " + traceTarget + " value --trace-id --when '#traceId.startswith(\"bbbb\")'"
+                            + " -a '#this.returnObj=new java.lang.String(\"case-bbbb\")';"
+                            + "mock --list",
+                    tempDir.resolve("rule-id-install.log"), Duration.ofSeconds(90));
+            Assertions.assertEquals(0, installResult.exitCode,
+                    () -> "安装两条规则失败，输出:\n" + installResult.output);
+            Assertions.assertTrue(waitForHttpText(traceAUrl, "case-aaaa", Duration.ofSeconds(20))
+                    .contains("case-aaaa"), "安装后 aaaa 规则应命中");
+
+            long idA = ruleIdFrom(installResult.output, "rule 1/2");
+            long idB = ruleIdFrom(installResult.output, "rule 2/2");
+            Assertions.assertTrue(idA > 0 && idB > 0 && idA != idB,
+                    () -> "--list 里应给出两条规则各自的 id，实际输出:\n" + installResult.output);
+
+            ProcessResult disableResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "mock --disable " + idA + ";mock --list",
+                    tempDir.resolve("rule-id-disable.log"), Duration.ofSeconds(90));
+            Assertions.assertTrue(disableResult.output.contains("Rule #" + idA + " disabled."),
+                    () -> "--disable 未确认，输出:\n" + disableResult.output);
+            Assertions.assertTrue(disableResult.output.contains("#" + idA + " ")
+                            && disableResult.output.contains("enabled=false"),
+                    () -> "--list 未把该规则标成 enabled=false，输出:\n" + disableResult.output);
+            Assertions.assertTrue(waitForHttpText(traceAUrl, "origin", Duration.ofSeconds(20)).contains("origin"),
+                    "关闭后 aaaa 规则不应再生效");
+            Assertions.assertTrue(waitForHttpText(traceBUrl, "case-bbbb", Duration.ofSeconds(20))
+                    .contains("case-bbbb"), "关闭一条规则不应影响另一条");
+
+            ProcessResult enableResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "mock --enable " + idA,
+                    tempDir.resolve("rule-id-enable.log"), Duration.ofSeconds(90));
+            Assertions.assertTrue(enableResult.output.contains("Rule #" + idA + " enabled."),
+                    () -> "--enable 未确认，输出:\n" + enableResult.output);
+            Assertions.assertTrue(waitForHttpText(traceAUrl, "case-aaaa", Duration.ofSeconds(20))
+                    .contains("case-aaaa"), "重新打开后 aaaa 规则应再次命中");
+
+            ProcessResult removeResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "mock --remove " + idB + ";mock --list",
+                    tempDir.resolve("rule-id-remove.log"), Duration.ofSeconds(90));
+            Assertions.assertTrue(removeResult.output.contains("Rule #" + idB + " removed."),
+                    () -> "--remove 未确认，输出:\n" + removeResult.output);
+            Assertions.assertFalse(removeResult.output.contains("rule 2/2"),
+                    () -> "删除后 --list 不应再有第二条规则，输出:\n" + removeResult.output);
+            Assertions.assertTrue(waitForHttpText(traceBUrl, "origin", Duration.ofSeconds(20)).contains("origin"),
+                    "删除后 bbbb 规则不应再生效");
+
+            ProcessResult stopResult = runArthasBootCommand(
+                    tempDir, telnetPort, targetPid, "mock --clear-all;stop", tempDir.resolve("rule-id-stop.log"),
+                    Duration.ofSeconds(60));
+            Assertions.assertEquals(0, stopResult.exitCode,
+                    () -> "stop 命令执行失败，输出:\n" + stopResult.output);
+        } finally {
+            destroyProcess(springBootProcess);
+            deleteRecursively(tempDir);
+        }
+    }
+
+    /** 从 --list 输出里取出某条规则的 id，例如 "#12 ...TraceTarget#value[rule 1/2] ..."。 */
+    private static long ruleIdFrom(String output, String ruleMarker) {
+        for (String line : output.split("\n")) {
+            int index = line.indexOf(ruleMarker);
+            if (index < 0) {
+                continue;
+            }
+            Matcher idMatcher = RULE_ID_PATTERN.matcher(line);
+            if (idMatcher.find()) {
+                return Long.parseLong(idMatcher.group(1));
+            }
+        }
+        throw new AssertionError("未从 --list 输出中找到 " + ruleMarker + " 的 id:\n" + output);
+    }
+
+    private static final java.util.regex.Pattern RULE_ID_PATTERN =
+            java.util.regex.Pattern.compile("#(\\d+)\\s+\\S+#");
 
     @Test
     @DisplayName("springboot 路由可列出、可撤销，与既有请求映射冲突时明确报错且不覆盖应用映射")
@@ -862,14 +964,14 @@ class ArthasBootIntegrationIT {
             URL endpoint = new URL("http://127.0.0.1:" + appPort + "/mock/trace/value?trace=chain");
             String installCommand = "options strict false;"
                     + "mock " + traceTarget + " value -a '#this.returnObj=new java.lang.String(\"mocked\")';"
-                    + "mock --trace-id detect;mock --list";
+                    + "mock --trace-id;mock --list";
             ProcessResult installResult = runArthasBootCommand(
                     tempDir, telnetPort, targetPid, installCommand,
                     tempDir.resolve("chain-install.log"), Duration.ofSeconds(90));
             Assertions.assertEquals(0, installResult.exitCode,
                     () -> "安装 mock 失败，输出:\n" + installResult.output);
             Assertions.assertTrue(installResult.output.contains("MDC(slf4j)") && installResult.output.contains("resolved"),
-                    () -> "mock --trace-id detect 未在同一会话中输出探测结果:\n" + installResult.output);
+                    () -> "mock --trace-id 未在同一会话中输出探测结果:\n" + installResult.output);
             Assertions.assertTrue(waitForHttpText(endpoint, "mocked", Duration.ofSeconds(20)).contains("mocked"),
                     "mock 未生效");
 

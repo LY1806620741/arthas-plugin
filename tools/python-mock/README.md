@@ -39,8 +39,12 @@ client.install_mock("demo.DemoApplication$OrderService", "load",
                     exception='new java.lang.IllegalStateException("from-http-client")',
                     when='#traceId.startsWith("boom-")', trace_id=True)
 
-print(client.list_mocks())   # rule lines with when / strict
-client.clear_all()           # drop the rules, behaviour is real again
+for rule in client.list_rules():   # structured: id / target / enabled / when / trace_id
+    print(rule["id"], rule["enabled"], rule["when"])
+client.disable_rule(client.list_rules()[0]["id"])   # whole rule off
+client.enable_rule(client.list_rules()[0]["id"])    # back on
+client.remove_rule(client.list_rules()[0]["id"])    # delete the rule
+client.clear_all()                # drop the rules, behaviour is real again
 ```
 
 The encrypted route is the same class with a key:

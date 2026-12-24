@@ -4,15 +4,15 @@
 [![Release](https://img.shields.io/github/v/release/LY1806620741/arthas-plugin?display_name=tag&sort=semver)](https://github.com/LY1806620741/arthas-plugin/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-blue.svg)](#requirements)
 [![Arthas](https://img.shields.io/badge/Arthas-4.1.7-orange.svg)](#requirements)
-[![Tests](https://img.shields.io/badge/tests-56%20unit%20%2B%2014%20integration%20%2B%2018%20py-brightgreen.svg)](#regression-tests)
+[![Tests](https://img.shields.io/badge/tests-57%20unit%20%2B%2015%20integration%20%2B%2020%20py-brightgreen.svg)](#regression-tests)
 [![中文](https://img.shields.io/badge/README-中文-red.svg)](README.zh-CN.md)
 
 An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](https://github.com/alibaba/arthas):
 
-- **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method. Expressions can use `#traceId` (**off by default** — one rule opts in with `--trace-id on`, other rules pay nothing); the source is auto-detected from **SLF4J MDC**, **OpenTelemetry** or **SkyWalking**.
+- **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method. Expressions can use `#traceId` (**off by default** — one rule opts in with `--trace-id`, other rules pay nothing); the source is auto-detected from **SLF4J MDC**, **OpenTelemetry** or **SkyWalking**.
 - **`springboot`** — expose the Arthas HTTP console through your Spring MVC app's own port, optionally AES-encrypted. Routes can be listed and removed at runtime, and never silently override your own mappings.
 
-The deliverable is a single jar, `arthas-plugin-0.0.5.jar`, which **patches the official `arthas-core.jar`**.
+The deliverable is a single jar, `arthas-plugin-0.0.6.jar`, which **patches the official `arthas-core.jar`**.
 
 > 中文说明：[README.zh-CN.md](README.zh-CN.md) · **Docs site: <https://ly1806620741.github.io/arthas-plugin/>** · **Runnable demo: [`demo/springboot-demo`](demo/springboot-demo)**
 
@@ -42,7 +42,7 @@ The deliverable is a single jar, `arthas-plugin-0.0.5.jar`, which **patches the 
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. Patch it (arthas-core.jar is replaced, the original is kept as arthas-core.jar.bak)
-java -jar /path/to/arthas-plugin-0.0.5.jar
+java -jar /path/to/arthas-plugin-0.0.6.jar
 
 # 3. Attach as usual
 ./as.sh              # or: java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ Check the banner — a non-empty `plugin_version` means the patch is live:
 
 ```text
 version        4.1.7
-plugin_version 0.0.5 (2026-12-24 00:07:00 +08:00)
+plugin_version 0.0.6 (2026-12-24 00:07:00 +08:00)
 ```
 
 `mock` evaluates OGNL, so turn strict mode off once per session:
@@ -66,9 +66,9 @@ options strict false
 | What you want | One command |
 | --- | --- |
 | Return fake data from a method without touching code | `mock com.demo.OrderService load -b '#this.returnObj=@{...}'` |
-| One method, different results per case | `mock ... --trace-id on --when '#traceId.startsWith("aaaa")' -b '...'` |
+| One method, different results per case | `mock ... --trace-id --when '#traceId.startsWith("aaaa")' -b '...'` |
 | Make a method throw, to verify fallback/retry | `mock com.demo.OrderService load -e 'new java.lang.IllegalStateException("boom")'` |
-| Find out where the trace id actually lives (read-only) | `mock --trace-id detect` |
+| Find out where the trace id actually lives (read-only) | `mock --trace-id` |
 | Drop every mock | `mock --clear-all` |
 | Expose the Arthas console on the app port | `springboot --proxy-http --route /arthas/**` |
 | Withdraw injected routes | `springboot --remove-all` |
@@ -180,14 +180,14 @@ and a rule without `--when` acts as the fallback.
 
 ### 1. Off by default: you pay nothing unless you ask
 
-`#traceId` is an optional variable on a `mock` rule and it is **off by default**. A rule without `--trace-id on`
-never triggers a single MDC / OpenTelemetry / SkyWalking lookup — the same cost as not using the feature at all.
-Turn it on for one rule when you need it, and turn it back off when you no longer do.
+`#traceId` is an optional variable on a rule and it is **off by default**. A rule without `--trace-id`
+never triggers a single MDC / OpenTelemetry / SkyWalking lookup — the same cost as not using the feature.
 
-First ask the JVM where its trace ids live (read-only: installs nothing, enables nothing):
+Ask the JVM where its trace ids live (a bare `mock --trace-id` with no class/method is just a probe:
+it changes no state):
 
 ```text
-mock --trace-id detect
+mock --trace-id
 ```
 
 ```text
@@ -200,44 +200,58 @@ resolved      : 4bf92f3577b34da6a3ce929d0e0e4736  (source: mdc:traceId)
 
 Resolution order: **MDC** (`traceId`, `trace_id`, `traceid`, `tid`, `trace-id`, `X-B3-TraceId`, `otelTraceId`, ...) →
 **OpenTelemetry** (`Span.current().getSpanContext().getTraceId()`) → **SkyWalking** (`TraceContext.traceId()`). The
-first non-blank value becomes `#traceId`; when nothing is available it is null, so rules that test it simply do not
-match and the original logic runs.
+first non-blank value becomes `#traceId`; when nothing is available it is null, so rules that test it do not match and
+the original logic runs.
 
-Three usages cover every case:
-
-```text
-mock <class> <method> --trace-id on --when '#traceId.startsWith("aaaa")' -a '...'   # opt this one rule in
-mock <class> <method> --trace-id on --trace-id-key requestId -a '...'               # custom MDC key
-mock <class> <method> --trace-id off --when '#traceId.startsWith("aaaa")' ...      # back to the default
-```
-
-`mock --list` shows at a glance which rules are opted in — only those carry `traceId=on`:
+Opt one rule in with a single flag:
 
 ```text
-Active mocks:
-com.demo.OrderService#getOrder[rule 1/2] [when=#traceId.startsWith("aaaa"), before=null, after=..., strict=false, traceId=on]
-com.demo.OrderService#getOrder[rule 2/2] [when=#traceId.startsWith("bbbb"), before=null, after=..., strict=false, traceId=on]
+mock <class> <method> --trace-id --when '#traceId.startsWith("aaaa")' -a '...'   # only this rule resolves #traceId
+mock <class> <method> --trace-id-key requestId --trace-id -a '...'              # custom MDC key
 ```
 
-### 2. Install several rules for the same method
+### 2. Manage a whole rule by id: disable, enable, remove
+
+Every line of `mock --list` starts with `#N`, the rule id, and shows whether the rule is live:
+
+```text
+mock --list
+# Active mocks:
+# 1 com.demo.OrderService#getOrder[rule 1/2] [enabled=true, when=#traceId.startsWith("aaaa"), ..., traceId=on]
+# 2 com.demo.OrderService#getOrder[rule 2/2] [enabled=true, when=#traceId.startsWith("bbbb"), ..., traceId=on]
+```
+
+With the id you can act on the whole rule without reinstalling anything:
+
+```text
+mock --disable 1     # stays listed as enabled=false, but stops matching
+mock --enable 1      # matches again immediately
+mock --remove 1      # the whole rule disappears
+```
+
+Each command touches only that rule and answers `Rule #1 disabled.` / `enabled.` / `removed.`;
+an unknown id tells you to run `mock --list`.
+
+### 3. Install several rules for the same method
+
 
 ```text
 # trace id starting with "aaaa" -> canned VIP response
-mock com.demo.OrderService getOrder --trace-id on --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new com.demo.Order("VIP", 0.01)'
+mock com.demo.OrderService getOrder --trace-id --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new com.demo.Order("VIP", 0.01)'
 
 # trace id starting with "bbbb" -> empty result
-mock com.demo.OrderService getOrder --trace-id on --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=new com.demo.Order("EMPTY", 0)'
+mock com.demo.OrderService getOrder --trace-id --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=new com.demo.Order("EMPTY", 0)'
 
 # anything else -> fallback: body still runs, but the result is tagged with the trace id
-mock com.demo.OrderService getOrder --trace-id on -a '#this.returnObj=new com.demo.Order("trace=" + #traceId, 0)'
+mock com.demo.OrderService getOrder --trace-id -a '#this.returnObj=new com.demo.Order("trace=" + #traceId, 0)'
 ```
 
 ```text
 mock --list
 # Active mocks:
-# com.demo.OrderService#getOrder [when=#traceId.startsWith("aaaa"), ..., traceId=on]
-# com.demo.OrderService#getOrder [when=#traceId.startsWith("bbbb"), ..., traceId=on]
-# com.demo.OrderService#getOrder [when=<always>, ..., traceId=on]
+# 3 com.demo.OrderService#getOrder[rule 1/3] [enabled=true, when=#traceId.startsWith("aaaa"), ..., traceId=on]
+# 4 com.demo.OrderService#getOrder[rule 2/3] [enabled=true, when=#traceId.startsWith("bbbb"), ..., traceId=on]
+# 5 com.demo.OrderService#getOrder[rule 3/3] [enabled=true, when=<always>, ..., traceId=on]
 ```
 
 Now one running JVM answers differently per request (any MDC/OTel/Agent propagation works, a header filter is enough):
@@ -251,7 +265,7 @@ curl localhost:8080/order/1                            # -> Order("trace=")
 Rules can be written repeatedly: **the same `--when` replaces the earlier rule**, different conditions accumulate.
 **Mocking again without `--when` resets the method** to a single fallback rule, keeping the "last mock wins" behaviour.
 
-### 3. Any condition works, traceId is just the most common one
+### 4. Any condition works, traceId is just the most common one
 , trace is just the common one
 
 ```text
@@ -262,7 +276,7 @@ mock com.demo.OrderService getOrder --when '#this.params[0] == 42L' -e 'new java
 mock com.demo.OrderService getOrder --when '#this.clazz.name.contains("Admin")' -a '#this.returnObj=null'
 
 # route by trace id shape
-mock com.demo.OrderService getOrder --trace-id on --when '#traceId != null && #traceId.length() == 32' -a '#this.json={"id":1}'
+mock com.demo.OrderService getOrder --trace-id --when '#traceId != null && #traceId.length() == 32' -a '#this.json={"id":1}'
 ```
 
 `--when` gates the **whole rule**, so it composes with every other option:
@@ -276,14 +290,14 @@ mock com.demo.OrderService getOrder --trace-id on --when '#traceId != null && #t
 
 ```text
 # only requests whose trace id starts with "kkkk" hit this override
-mock com.demo.OrderService getOrder --trace-id on --when '#traceId.startsWith("kkkk")' -b '#this.returnObj=new com.demo.Order("BEFORE-CASE", 0)'
+mock com.demo.OrderService getOrder --trace-id --when '#traceId.startsWith("kkkk")' -b '#this.returnObj=new com.demo.Order("BEFORE-CASE", 0)'
 
 # rewrite an argument for one caller group, then still run the real body
 mock com.demo.UserService save --when '#this.params[0].name.startsWith("test-")' \
      -b '#this.params[0].name="arthas",#this.skip=false'
 ```
 
-Expression aliases available in `--when` / `-b` / `-a`: `#traceId` (maps to `#this.traceId`, needs `--trace-id on` on that rule),
+Expression aliases available in `--when` / `-b` / `-a`: `#traceId` (maps to `#this.traceId`, needs `--trace-id` on that rule),
 `#json` (maps to `#this.json`), plus `startswith` / `endswith` as lenient spellings of `startsWith` / `endsWith`.
 `#this` exposes `params`, `clazz`, `method`, `returnObj`, `throwExp`, `json`, `skip`, `traceId`.
 
@@ -345,8 +359,14 @@ client = ArthasHttpClient("http://127.0.0.1:8080/arthas")   # route injected by 
 client.strict_off()
 client.install_mock("demo.DemoApplication$OrderService", "load",
                     after="#this.returnObj=null",
-                    when='#traceId.startsWith("null-")')
-print(client.list_mocks())        # rule lines with when / strict
+                    when='#traceId.startsWith("null-")',
+                    trace_id=True)                          # opt this one rule into #traceId
+rules = client.list_rules()       # structured: id / target / enabled / when / trace_id
+rule_id = rules[0]["id"]          # the #N at the start of each --list line
+client.disable_rule(rule_id)      # the whole rule stops matching
+client.enable_rule(rule_id)       # and matches again
+client.remove_rule(rule_id)       # the whole rule disappears
+print(client.list_mocks())        # raw rule lines
 client.clear_all()                # drop the rules, behaviour is real again
 ```
 
@@ -400,10 +420,10 @@ mvn -pl arthas-plugin test      # unit tests
 mvn -pl arthas-plugin verify    # artifact-level integration tests (real arthas-bin, real attach, real HTTP)
 ```
 
-Current size: **56 unit tests + 14 integration tests + 18 Python contract tests**, all green.
+Current size: **57 unit tests + 15 integration tests + 20 Python contract tests**, all green.
 
 ```bash
-python3 tools/python-mock/test_arthas_http_client.py -v   # 18 contract tests for the HTTP client
+python3 tools/python-mock/test_arthas_http_client.py -v   # 20 contract tests for the HTTP client
 python3 tools/python-mock/demo_client_drives_mock.py      # real attach: install mocks over HTTP, assert
 ```
 
@@ -427,9 +447,10 @@ attaches to a live Spring Boot / plain Java process, then asserts on real HTTP r
 | `springboot --list` / `--remove` / `--remove-all` | ✓ | ✓ route removed, path falls back to 404 |
 | Proxy route conflicts with an app mapping | ✓ | ✓ clear error, app's handler untouched |
 | `mock` + native `watch` / `trace` in one session | - | ✓ `watch` prints `@String[mocked]`, `trace` shows `OgnlMockAdvice` |
-| `#traceId` / `#this.traceId` inside OGNL (only on `--trace-id on` rules) | ✓ | ✓ trace id injected into the return value |
+| `#traceId` / `#this.traceId` inside OGNL (only on `--trace-id` rules) | ✓ | ✓ trace id injected into the return value |
 | Unmatched condition falls back to real logic | ✓ | ✓ `origin` returned when nothing matches |
-| `mock --trace-id detect` / the `traceId=on` marker in `--list` | ✓ | ✓ real attach, prints detection and resolution |
+| `mock --trace-id` probe / `#N` and `traceId=on` in `--list` | ✓ | ✓ real attach, prints detection and resolution |
+| `--disable` / `--enable` / `--remove` by rule id | ✓ | ✓ real attach: disabled falls back to real logic, enabled matches again, removed disappears |
 | strict mode rejection | ✓ | ✓ prompts `options strict false` |
 | `springboot --proxy-http` (default / custom route) | ✓ | ✓ real forwarding |
 | Same route re-injected | ✓ | ✓ no `Ambiguous mapping`, still forwarding |
@@ -444,7 +465,7 @@ GitHub Actions runs three layers, and **the integration stage uses the built jar
 2. `integration-test`: downloads that artifact into `arthas-plugin/target/`, re-computes and compares the sha256,
    runs `test-compile` + `failsafe:integration-test`, then parses `failsafe-reports` and fails unless there are
    **≥ 14 test cases, 0 failures, 0 skipped**; reports are uploaded as an artifact;
-3. `python-mock`: reuses that jar artifact, runs the 18 client contract tests plus the client end-to-end
+3. `python-mock`: reuses that jar artifact, runs the 20 client contract tests plus the client end-to-end
    (real route injection, real per-trace-id case switching, real withdrawal);
 4. `release` runs only when every job above succeeds.
 
@@ -457,7 +478,7 @@ GitHub Actions runs three layers, and **the integration stage uses the built jar
 | `No method matched: xxx` | Wrong method name, or `abstract` / `native` / constructor | Confirm with `sm com.demo.Foo bar` |
 | `mock --exception expression must evaluate to java.lang.Throwable` | `-e` holds a plain value | Use `new java.lang.IllegalStateException("boom")` |
 | `--list` shows rules but results do not change | Attached to a different PID, or rules were cleared | Check the PID, reinstall the rule |
-| `--when` rules never fire | the rule is missing `--trace-id on`, or `#traceId` is null on that thread (no MDC/OTel/SkyWalking) | `mock --trace-id detect`, then `--trace-id-key tid` |
+| `--when` rules never fire | the rule is missing `--trace-id`, `#traceId` is null on that thread (no MDC/OTel/SkyWalking), or the rule was `--disable`d | `mock --trace-id` probe; check `enabled=` in `mock --list`; then `--trace-id-key tid` |
 | Every request hits the same rule | A rule without `--when` was installed last | Reinstall only the conditional rules |
 | `command not found: mock` | The patch jar was not applied to this `arthas-core.jar` | Re-run `java -jar arthas-plugin-*.jar` |
 

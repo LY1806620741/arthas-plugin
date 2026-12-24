@@ -38,8 +38,12 @@ client.install_mock("demo.DemoApplication$OrderService", "load",
                     exception='new java.lang.IllegalStateException("from-http-client")',
                     when='#traceId.startsWith("boom-")', trace_id=True)
 
-print(client.list_mocks())   # 规则行，含 when / strict
-client.clear_all()           # 用完清掉，行为回到真实逻辑
+for rule in client.list_rules():      # 结构化：id / target / enabled / when / trace_id
+    print(rule["id"], rule["enabled"], rule["when"])
+client.disable_rule(client.list_rules()[0]["id"])   # 按 id 关闭整条规则
+client.enable_rule(client.list_rules()[0]["id"])    # 再打开
+client.remove_rule(client.list_rules()[0]["id"])    # 删除整条规则
+client.clear_all()                    # 用完清掉，行为回到真实逻辑
 ```
 
 加密通道用同一个类，把 key/iv 传进去：
