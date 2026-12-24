@@ -1236,9 +1236,16 @@ class ArthasBootIntegrationIT {
                     "mock --serve-off", tempDir.resolve("serve-wf-off.log"), Duration.ofSeconds(90));
             Assertions.assertTrue(offResult.output.contains("Removed 1 console route(s)."),
                     () -> "--serve-off 未全量撤销:\n" + offResult.output);
-            Assertions.assertEquals(404, httpStatus(new URL("http://127.0.0.1:" + appPort
-                            + route.replace("/**", "") + "/api")),
-                    "撤销后 WebFlux 应用端口不应再暴露控制台");
+            // 撤销后：入口不再回 200（Netty 上可能是 404，也可能直接断开连接），应用本身照常服务
+            URL closedUrl = new URL("http://127.0.0.1:" + appPort + route.replace("/**", "") + "/api");
+            int closedStatus = waitForStatusNot(closedUrl, 200, 10);
+            Assertions.assertNotEquals(200, closedStatus, "撤销后 WebFlux 应用端口仍在响应控制台命令");
+            ProcessResult listAfterOff = runArthasBootCommandWithHttp(tempDir, telnetPort, httpPort, targetPid,
+                    "mock --list", tempDir.resolve("serve-wf-list2.log"), Duration.ofSeconds(90));
+            Assertions.assertFalse(listAfterOff.output.contains(route),
+                    () -> "撤销后 mock --list 仍在列出该入口:\n" + listAfterOff.output);
+            Assertions.assertTrue(waitForHttpText(new URL("http://127.0.0.1:" + appPort + "/wf/hello"), "wf-hello",
+                    Duration.ofSeconds(10)).contains("wf-hello"), "撤销后应用自身接口应当照常可用");
         } finally {
             destroyProcess(appProcess);
             deleteRecursively(tempDir);
@@ -1373,6 +1380,18 @@ class ArthasBootIntegrationIT {
         } catch (Exception e) {
             return "<no log: " + e + ">";
         }
+    }
+
+    private static int waitForStatusNot(URL url, int unexpected, int attempts) throws Exception {
+        int status = unexpected;
+        for (int i = 0; i < attempts; i++) {
+            status = httpStatus(url);
+            if (status != unexpected) {
+                return status;
+            }
+            Thread.sleep(500);
+        }
+        return status;
     }
 
     private static int waitForStatus(URL url, int attempts) throws Exception {
