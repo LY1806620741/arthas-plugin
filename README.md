@@ -12,7 +12,7 @@ An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](ht
 - **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method. Expressions can use `#traceId` (**off by default** — one rule opts in with `--trace-id`, other rules pay nothing); the source is auto-detected from **SLF4J MDC**, **OpenTelemetry** or **SkyWalking**.
 - **`mock --serve`** — expose the Arthas HTTP console through your **Spring MVC or WebFlux** app's own port, optionally AES-encrypted. Routes are listed and withdrawn at runtime, are restored when Arthas exits, and never silently override your own mappings.
 
-The deliverable is a single jar, `arthas-plugin-0.1.1.jar`, which **patches the official `arthas-core.jar`**.
+The deliverable is a single jar, `arthas-plugin-0.1.2.jar`, which **patches the official `arthas-core.jar`**.
 
 > 中文说明：[README.zh-CN.md](README.zh-CN.md) · **Docs site: <https://ly1806620741.github.io/arthas-plugin/>** · **Runnable demos: [`demo/springboot-demo`](demo/springboot-demo) (MVC) and [`demo/webflux-demo`](demo/webflux-demo) (reactive)**
 
@@ -42,7 +42,7 @@ The deliverable is a single jar, `arthas-plugin-0.1.1.jar`, which **patches the 
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. Patch it (arthas-core.jar is replaced, the original is kept as arthas-core.jar.bak)
-java -jar /path/to/arthas-plugin-0.1.1.jar
+java -jar /path/to/arthas-plugin-0.1.2.jar
 
 # 3. Attach as usual
 ./as.sh              # or: java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ Check the banner — a non-empty `plugin_version` means the patch is live:
 
 ```text
 version        4.1.7
-plugin_version 0.1.1 (2026-12-24 14:05:11 +08:00)
+plugin_version 0.1.2 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` evaluates OGNL, so turn strict mode off once per session:
@@ -125,16 +125,38 @@ mock com.demo.OrderService getOrder -j '{"id":100,"no":"MOCK-100","amount":0.01}
 ```
 
 `-j` converts the JSON to the **declared return / parameter type** (generics included) and binds it to `#json`
-(short for `#this.json`). Add `@type` for polymorphism:
+(short for `#this.json`). When the declared type is an interface or abstract class, add `@type` to say which implementation to build
+(in the demo, `AnimalService#load()` declares `Animal`):
 
 ```text
-mock com.demo.AnimalService load -j '{"@type":"com.demo.Dog","name":"lucky","breed":"corgi"}' -a '#this.returnObj=#json'
+mock demo.DemoApplication\$AnimalService load -j '{"@type":"demo.DemoApplication$Dog","name":"lucky","breed":"corgi"}' -a '#this.returnObj=#json'
 ```
 
-Nested generics (container *and* element types):
+```bash
+curl localhost:8080/animal
+# {"name":"lucky","breed":"corgi"}      without the mock: {"name":"real-dog","breed":"unknown"}
+```
+
+Put `@type` on the container **and** on each element to get two levels of polymorphism:
 
 ```text
-mock com.demo.AnimalService save -j '{"@type":"com.demo.GenericListResult","items":[{"@type":"com.demo.Dog","name":"lucky"}]}' -b '#json.items[0].name="patched",#this.params[0]=#json,#this.skip=false'
+mock demo.DemoApplication\$AnimalService loadAll \
+  -j '{"@type":"demo.DemoApplication$AnimalResult","code":"MOCK","items":[{"@type":"demo.DemoApplication$Dog","name":"nested-dog","breed":"shiba"},{"@type":"demo.DemoApplication$Cat","name":"nested-cat","indoor":true}]}' \
+  -a '#this.returnObj=#json'
+```
+
+```bash
+curl localhost:8080/animal/list
+# {"code":"MOCK","items":[{"name":"nested-dog","breed":"shiba"},{"name":"nested-cat","indoor":true}]}
+```
+
+A wrong `@type` is not rejected at install time (JSON is parsed **per call**), but the first request fails with a
+readable error instead of silently degrading:
+
+```text
+mock demo.DemoApplication\$AnimalService load -j '{"@type":"demo.NoSuchDog","name":"x"}' -a '#this.returnObj=#json'
+curl localhost:8080/animal
+# fastjson2.JSONException: No suitable ObjectReader found for demo.NoSuchDog ...
 ```
 
 ### Rewrite an argument but keep executing
@@ -479,7 +501,7 @@ chain — start app, attach, `mock --serve`, install rules, assert per trace id,
 command:
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.1.jar
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.2.jar
 ```
 
 The encrypted route is the same client with key/iv:

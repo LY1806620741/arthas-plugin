@@ -3,6 +3,11 @@ package io.github.ly1806620741.arthas.plugin;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 import com.alibaba.deps.org.objectweb.asm.ClassReader;
@@ -341,43 +346,143 @@ final class AsmMockEnhancer {
 
     private static final class LoaderAwareClassWriter extends ClassWriter {
 
-        private final ClassLoader classLoader;
+        private final TypeHierarchy hierarchy;
 
         private LoaderAwareClassWriter(ClassReader classReader, int flags, ClassLoader classLoader) {
             super(classReader, flags);
-            this.classLoader = classLoader;
+            this.hierarchy = new TypeHierarchy(classLoader);
         }
 
         @Override
         protected String getCommonSuperClass(String type1, String type2) {
-            try {
-                Class<?> class1 = loadClass(type1);
-                Class<?> class2 = loadClass(type2);
-                if (class1.isAssignableFrom(class2)) {
-                    return type1;
+            return hierarchy.commonSuperClass(type1, type2);
+        }
+    }
+
+    /**
+     * 只读 class 文件头解析继承关系，绝不在 transform 回调里调用 {@code Class.forName} 定义新类。
+     *
+     * <p>在 {@code ClassFileTransformer} 里加载类会重入 JVM 的定义过程：fat jar（Spring Boot 嵌套 jar
+     * 加载器）下，attach 之后首次加载的 Jackson 类会因此抛 {@code VerifyError: Bad return type}。
+     * 这里退化为"读字节码头"，只解析 superName / interfaces，不触发任何类初始化。</p>
+     */
+    private static final class TypeHierarchy {
+
+        private final ClassLoader classLoader;
+        private final Map<String, ClassHeader> headers = new HashMap<String, ClassHeader>();
+
+        private TypeHierarchy(ClassLoader classLoader) {
+            this.classLoader = classLoader;
+        }
+
+        private String commonSuperClass(String type1, String type2) {
+            if (type1.equals(type2)) {
+                return type1;
+            }
+            if (isArrayType(type1) || isArrayType(type2)) {
+                return "java/lang/Object";
+            }
+            if (isAssignable(type1, type2)) {
+                return type1;
+            }
+            if (isAssignable(type2, type1)) {
+                return type2;
+            }
+            ClassHeader header1 = header(type1);
+            ClassHeader header2 = header(type2);
+            if (header1 == null || header2 == null || header1.isInterface || header2.isInterface) {
+                return "java/lang/Object";
+            }
+            String current = header1.superName;
+            while (current != null) {
+                if (isAssignable(current, type2)) {
+                    return current;
                 }
-                if (class2.isAssignableFrom(class1)) {
-                    return type2;
+                ClassHeader header = header(current);
+                current = header == null ? null : header.superName;
+            }
+            return "java/lang/Object";
+        }
+
+        /** 判断 {@code superName}（内部名）是不是 {@code subName} 的父类型，纯字节码头遍历。 */
+        private boolean isAssignable(String superName, String subName) {
+            if (superName.equals(subName)) {
+                return true;
+            }
+            Deque<String> queue = new ArrayDeque<String>();
+            Set<String> visited = new HashSet<String>();
+            queue.add(subName);
+            while (!queue.isEmpty()) {
+                String current = queue.poll();
+                if (!visited.add(current)) {
+                    continue;
                 }
-                if (class1.isInterface() || class2.isInterface()) {
-                    return "java/lang/Object";
+                if (superName.equals(current)) {
+                    return true;
                 }
-                do {
-                    class1 = class1.getSuperclass();
-                } while (class1 != null && !class1.isAssignableFrom(class2));
-                return class1 == null ? "java/lang/Object" : Type.getInternalName(class1);
-            } catch (ClassNotFoundException e) {
-                throw new IllegalStateException("Failed to resolve common super class for " + type1 + " and " + type2,
-                        e);
+                ClassHeader header = header(current);
+                if (header == null) {
+                    continue;
+                }
+                if (header.superName != null) {
+                    queue.add(header.superName);
+                }
+                for (String interfaceName : header.interfaces) {
+                    queue.add(interfaceName);
+                }
+            }
+            return false;
+        }
+
+        private ClassHeader header(String internalName) {
+            if (headers.containsKey(internalName)) {
+                return headers.get(internalName);
+            }
+            ClassHeader header = readHeader(internalName);
+            headers.put(internalName, header);
+            return header;
+        }
+
+        private ClassHeader readHeader(String internalName) {
+            InputStream inputStream = openClassFile(internalName);
+            if (inputStream == null) {
+                return null;
+            }
+            try (InputStream in = inputStream) {
+                ClassReader reader = new ClassReader(in);
+                return new ClassHeader(reader.getSuperName(), reader.getInterfaces(),
+                        (reader.getAccess() & Opcodes.ACC_INTERFACE) != 0);
+            } catch (IOException | RuntimeException e) {
+                return null;
             }
         }
 
-        private Class<?> loadClass(String internalName) throws ClassNotFoundException {
-            String className = internalName.replace('/', '.');
+        private InputStream openClassFile(String internalName) {
+            String resourceName = internalName + ".class";
             if (classLoader != null) {
-                return Class.forName(className, false, classLoader);
+                InputStream stream = classLoader.getResourceAsStream(resourceName);
+                if (stream != null) {
+                    return stream;
+                }
             }
-            return Class.forName(className, false, ClassLoader.getSystemClassLoader());
+            return ClassLoader.getSystemResourceAsStream(resourceName);
+        }
+
+        private static boolean isArrayType(String internalName) {
+            return internalName.startsWith("[");
+        }
+    }
+
+    private static final class ClassHeader {
+
+        private final String superName;
+        private final String[] interfaces;
+        private final boolean isInterface;
+
+        private ClassHeader(String superName, String[] interfaces, boolean isInterface) {
+            this.superName = superName;
+            this.interfaces = interfaces == null ? new String[0] : interfaces;
+            this.isInterface = isInterface;
         }
     }
 }

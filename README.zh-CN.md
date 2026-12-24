@@ -12,7 +12,7 @@
 - **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。表达式里可用 `#traceId`（**默认关闭**，某条规则加 `--trace-id` 才解析，不影响其它规则性能），来源自动适配 **SLF4J MDC**、**OpenTelemetry**、**SkyWalking**。
 - **`mock --serve`**：把 Arthas 的 HTTP 控制台通过 **Spring MVC 或 WebFlux** 应用自己的端口暴露出来，可选 AES 加密；路由可运行时列出 / 撤销，Arthas 退出时自动复原，且不会静默覆盖应用自己的映射。
 
-交付物只有一个 jar：`arthas-plugin-0.1.1.jar`，作用是**增强官方 `arthas-core.jar`**。
+交付物只有一个 jar：`arthas-plugin-0.1.2.jar`，作用是**增强官方 `arthas-core.jar`**。
 
 > English version: [README.md](README.md) · **文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html>** · **可运行的演示工程：[`demo/springboot-demo`](demo/springboot-demo)（MVC）、[`demo/webflux-demo`](demo/webflux-demo)（响应式）**
 
@@ -42,7 +42,7 @@
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. 执行增强包（替换 arthas-core.jar，原文件备份为 arthas-core.jar.bak）
-java -jar /path/to/arthas-plugin-0.1.1.jar
+java -jar /path/to/arthas-plugin-0.1.2.jar
 
 # 3. 照常启动 Arthas，attach 到你的应用
 ./as.sh          # 或 java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ java -jar /path/to/arthas-plugin-0.1.1.jar
 
 ```text
 version        4.1.7
-plugin_version 0.1.1 (2026-12-24 14:05:11 +08:00)
+plugin_version 0.1.2 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` 走 OGNL 求值，先关掉 strict（每个会话关一次即可）：
@@ -125,17 +125,39 @@ mock com.demo.OrderService getOrder -j '{"id":100,"no":"MOCK-100","amount":0.01}
 ```
 
 `-j` 会把 JSON 预解析成**方法返回值 / 入参的真实类型**（泛型也按签名转换），绑到 `#json`（即 `#this.json`）。
-需要多态时加 `@type`：
+返回类型是接口 / 抽象类时，用 `@type` 指定真正要造的实现类（demo 里的 `AnimalService#load()` 声明返回 `Animal`）：
 
 ```text
-mock com.demo.AnimalService load -j '{"@type":"com.demo.Dog","name":"lucky","breed":"corgi"}' -a '#this.returnObj=#json'
+mock demo.DemoApplication\$AnimalService load -j '{"@type":"demo.DemoApplication$Dog","name":"lucky","breed":"corgi"}' -a '#this.returnObj=#json'
 ```
 
-嵌套泛型（外层容器 + 内层元素都指定类型）：
+```bash
+curl localhost:8080/animal
+# {"name":"lucky","breed":"corgi"}      原文 {"name":"real-dog","breed":"unknown"}
+```
+
+外层容器和内层元素**各写一次** `@type`，两层多态都生效：
 
 ```text
-mock com.demo.AnimalService save -j '{"@type":"com.demo.GenericListResult","items":[{"@type":"com.demo.Dog","name":"lucky"}]}' -b '#json.items[0].name="patched",#this.params[0]=#json,#this.skip=false'
+mock demo.DemoApplication\$AnimalService loadAll \
+  -j '{"@type":"demo.DemoApplication$AnimalResult","code":"MOCK","items":[{"@type":"demo.DemoApplication$Dog","name":"nested-dog","breed":"shiba"},{"@type":"demo.DemoApplication$Cat","name":"nested-cat","indoor":true}]}' \
+  -a '#this.returnObj=#json'
 ```
+
+```bash
+curl localhost:8080/animal/list
+# {"code":"MOCK","items":[{"name":"nested-dog","breed":"shiba"},{"name":"nested-cat","indoor":true}]}
+```
+
+`@type` 写错不会在装规则时就报（JSON 是**调用时**解析的），第一次请求会拿到一条能看懂的错误：
+
+```text
+mock demo.DemoApplication\$AnimalService load -j '{"@type":"demo.NoSuchDog","name":"x"}' -a '#this.returnObj=#json'
+curl localhost:8080/animal
+# fastjson2.JSONException: No suitable ObjectReader found for demo.NoSuchDog ...
+```
+
+> 这也是上面那条回退规则的边界：payload 里写了 `@type` 就是**显式声明类型**，转不过去照旧报错，不会悄悄退化成原始结构。
 
 ### 改入参，但让方法继续执行
 
@@ -469,7 +491,7 @@ client.clear_all()                # 清掉规则，行为回到真实逻辑
 断言、`mock --serve-off`、断言 404 —— 一条命令即可：
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.1.jar
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.2.jar
 ```
 
 加密路由就是同一个客户端带上 key/iv：

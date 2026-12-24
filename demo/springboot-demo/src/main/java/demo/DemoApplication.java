@@ -30,6 +30,11 @@ public class DemoApplication {
         return new OrderService();
     }
 
+    @Bean
+    public AnimalService animalService() {
+        return new AnimalService();
+    }
+
     /** The class we mock at runtime. */
     public static class OrderService {
         public Order load(long id) {
@@ -58,6 +63,130 @@ public class DemoApplication {
 
         public double getAmount() {
             return amount;
+        }
+    }
+
+    /** 多态接口：mock 时用 {@code -j '{"@type":"...Dog", ...}'} 指定真实实现。 */
+    public interface Animal {
+        String getName();
+    }
+
+    public static class Dog implements Animal {
+        private String name;
+        private String breed;
+
+        public Dog() {
+        }
+
+        public Dog(String name, String breed) {
+            this.name = name;
+            this.breed = breed;
+        }
+
+        @Override
+        public String getName() {
+            return name;
+        }
+
+        public void setName(String name) {
+            this.name = name;
+        }
+
+        public String getBreed() {
+            return breed;
+        }
+
+        public void setBreed(String breed) {
+            this.breed = breed;
+        }
+    }
+
+    public static class Cat implements Animal {
+        private String name;
+        private boolean indoor;
+
+        public Cat() {
+        }
+
+        @Override
+        public String getName() {
+            return name;
+        }
+
+        public void setName(String name) {
+            this.name = name;
+        }
+
+        public boolean isIndoor() {
+            return indoor;
+        }
+
+        public void setIndoor(boolean indoor) {
+            this.indoor = indoor;
+        }
+    }
+
+    /** 外层容器也带 {@code @type} 的两层多态示例。 */
+    public static class AnimalResult {
+        private String code;
+        private java.util.List<Animal> items;
+
+        public AnimalResult() {
+        }
+
+        public String getCode() {
+            return code;
+        }
+
+        public void setCode(String code) {
+            this.code = code;
+        }
+
+        public java.util.List<Animal> getItems() {
+            return items;
+        }
+
+        public void setItems(java.util.List<Animal> items) {
+            this.items = items;
+        }
+    }
+
+    public static class AnimalService {
+        public Animal load() {
+            return new Dog("real-dog", "unknown");
+        }
+
+        public AnimalResult loadAll() {
+            AnimalResult result = new AnimalResult();
+            result.setCode("REAL");
+            java.util.List<Animal> items = new java.util.ArrayList<Animal>();
+            items.add(new Dog("real-dog", "unknown"));
+            Cat cat = new Cat();
+            cat.setName("real-cat");
+            cat.setIndoor(true);
+            items.add(cat);
+            result.setItems(items);
+            return result;
+        }
+    }
+
+    @RestController
+    static class AnimalController {
+
+        private final AnimalService animalService;
+
+        AnimalController(AnimalService animalService) {
+            this.animalService = animalService;
+        }
+
+        @GetMapping("/animal")
+        public ResponseEntity<Animal> animal() {
+            return new ResponseEntity<Animal>(animalService.load(), HttpStatus.OK);
+        }
+
+        @GetMapping("/animal/list")
+        public ResponseEntity<AnimalResult> animalList() {
+            return new ResponseEntity<AnimalResult>(animalService.loadAll(), HttpStatus.OK);
         }
     }
 
