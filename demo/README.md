@@ -34,15 +34,11 @@ mock demo.DemoApplication\$AnimalService load -j '{"@type":"demo.DemoApplication
 mock demo.DemoApplication\$AnimalService loadAll -j '{"@type":"demo.DemoApplication$AnimalResult","code":"MOCK","items":[{"@type":"demo.DemoApplication$Dog","name":"nested-dog","breed":"shiba"},{"@type":"demo.DemoApplication$Cat","name":"nested-cat","indoor":true}]}' -a '#this.returnObj=#json'
 ```
 
-> 注意 / Note: 用**可执行 fat jar**（`java -jar target/arthas-plugin-demo-0.0.1.jar`）跑时，attach 之后才首次加载的
-> Jackson 类（例如首次序列化"元素类型不同"的列表时用到的 `PropertySerializerMap$Double`）可能抛
-> `VerifyError: Bad return type`，这是 Arthas agent + 嵌套 jar 加载器的已知组合问题，与 `mock` 无关。
-> 用 exploded classpath 启动可规避：
->
-> ```bash
-> mvn -f demo/springboot-demo/pom.xml dependency:build-classpath -Dmdep.outputFile=/tmp/demo-cp.txt
-> java -cp "demo/springboot-demo/target/classes:$(cat /tmp/demo-cp.txt)" demo.DemoApplication
-> ```
+> 注意 / Note: 早期版本用**可执行 fat jar**跑时，attach 之后首次加载的 Jackson 类会抛
+> `VerifyError: Bad return type`——插件把整个 `arthas-core.jar`（内含未重定位的 Jackson）追加到系统 ClassLoader，
+> fat jar 里 Jackson 就被两个加载器各加载一份。0.1.3 起追加的是剥离了 `com/fasterxml/**` 的副本，已实测不再复现；
+> 若业务里确实存在多个 ClassLoader 加载同名类，用 `-c <classloader hash>` 锁目标加载器
+> （hash 来自 `sc -d <class> | grep classLoaderHash`）。
 
 ## webflux-demo
 

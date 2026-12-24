@@ -12,7 +12,7 @@
 - **`mock`**：运行时改方法返回值 / 抛异常 / 改入参，**不重启、不改代码、不发版**。支持**按 case 分流**：同一个方法，不同调用方（按 traceId 或任意 OGNL 条件匹配）拿到不同的 mock 结果。表达式里可用 `#traceId`（**默认关闭**，某条规则加 `--trace-id` 才解析，不影响其它规则性能），来源自动适配 **SLF4J MDC**、**OpenTelemetry**、**SkyWalking**。
 - **`mock --serve`**：把 Arthas 的 HTTP 控制台通过 **Spring MVC 或 WebFlux** 应用自己的端口暴露出来，可选 AES 加密；路由可运行时列出 / 撤销，Arthas 退出时自动复原，且不会静默覆盖应用自己的映射。
 
-交付物只有一个 jar：`arthas-plugin-0.1.2.jar`，作用是**增强官方 `arthas-core.jar`**。
+交付物只有一个 jar：`arthas-plugin-0.1.3.jar`，作用是**增强官方 `arthas-core.jar`**。
 
 > English version: [README.md](README.md) · **文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html>** · **可运行的演示工程：[`demo/springboot-demo`](demo/springboot-demo)（MVC）、[`demo/webflux-demo`](demo/webflux-demo)（响应式）**
 
@@ -42,7 +42,7 @@
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. 执行增强包（替换 arthas-core.jar，原文件备份为 arthas-core.jar.bak）
-java -jar /path/to/arthas-plugin-0.1.2.jar
+java -jar /path/to/arthas-plugin-0.1.3.jar
 
 # 3. 照常启动 Arthas，attach 到你的应用
 ./as.sh          # 或 java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ java -jar /path/to/arthas-plugin-0.1.2.jar
 
 ```text
 version        4.1.7
-plugin_version 0.1.2 (2026-12-24 14:05:11 +08:00)
+plugin_version 0.1.3 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` 走 OGNL 求值，先关掉 strict（每个会话关一次即可）：
@@ -192,8 +192,35 @@ mock --clear-all
 | `--clear-all` | 清除全部 mock | - |
 | `--regex` | 类名、方法名按正则匹配（默认通配符 `*` `?`） | - |
 | `-v, --verbose` | 打印增强后的字节码反编译结果 | - |
+| `-c, --classloader` | 只对这个 ClassLoader hash 里的类生效（同 `ognl -c` / `sc -c`） | - |
 
 > 小坑：`--regex` 同时作用于类名，内部类名里的 `$` 需要转义。
+
+### 同一个类名被多个 ClassLoader 加载：`-c`
+
+Spring Boot fat jar、插件化框架、热部署场景里，同一个类名可能被多个 ClassLoader 各加载一份。先拿到目标类所在加载器的 hash：
+
+```text
+sc -d demo.DemoApplication\$AnimalService | grep classLoaderHash
+#  classLoaderHash   2b71fc7e
+```
+
+再把这个 hash 传给 `mock`，规则只装在那一份类上：
+
+```text
+mock -c 2b71fc7e demo.DemoApplication\$AnimalService loadAll -j '{"@type":"demo.DemoApplication$AnimalResult","code":"MOCK","items":[...]}' -a '#this.returnObj=#json'
+```
+
+hash 写错、或那个加载器里没有这个类时会直接告诉你有哪些可用：
+
+```text
+mock -c deadbeef demo.DemoApplication\$AnimalService load -a '#this.returnObj=null'
+# No class matched in classloader deadbeef: demo.DemoApplication$AnimalService.
+# Loaders that do have it: {2b71fc7e (org.springframework.boot.loader.LaunchedURLClassLoader)=1}
+```
+
+不写 `-c` 时按类名匹配，OGNL 求值绑定**目标类自己的 ClassLoader**（不是线程上下文加载器），
+所以 `new com.foo.Bar(...)`、静态引用在 fat jar 里也能解析到同一份类，不会出现 `ClassNotFoundException`。
 
 ## 按 case 分流：`--when` + `#traceId`（默认关闭，按条开启）
 
@@ -491,7 +518,7 @@ client.clear_all()                # 清掉规则，行为回到真实逻辑
 断言、`mock --serve-off`、断言 404 —— 一条命令即可：
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.2.jar
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.3.jar
 ```
 
 加密路由就是同一个客户端带上 key/iv：
@@ -562,6 +589,7 @@ GitHub Actions 分三层跑，且**集成测试与 Python 客户端回归用的�
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
+| `VerifyError: Bad return type` / `IllegalAccessError ... loader 'app'` | 插件早期把整包 `arthas-core.jar`（含未重定位 Jackson）追加到系统 ClassLoader，fat jar 下 Jackson 被加载两份 | 0.1.3 起只追加剥掉 `com/fasterxml/**` 的副本；多个加载器加载同名类时用 `-c <hash>` 锁定 |
 | `mock requires \`options strict false\` ...` | Arthas 默认开启 strict | 先执行 `options strict false` |
 | `No class matched: xxx` | 类名不对 / 类还没加载 / 正则没转义 | 用 `sc xxx` 确认真实类名 |
 | `No method matched: xxx` | 方法名不对，或方法是 `abstract` / `native` / 构造器 | 用 `sm com.demo.Foo bar` 确认方法 |

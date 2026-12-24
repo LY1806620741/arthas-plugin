@@ -12,7 +12,7 @@ An **Arthas 4.1.7 enhancement pack** that adds pragmatic commands to [Arthas](ht
 - **`mock`** — change a running method's return value, throw an exception, or rewrite its arguments. No restart, no redeploy, no code change. Supports **per-case routing**: different callers (matched by a trace id or any OGNL condition) get different mock results from the same method. Expressions can use `#traceId` (**off by default** — one rule opts in with `--trace-id`, other rules pay nothing); the source is auto-detected from **SLF4J MDC**, **OpenTelemetry** or **SkyWalking**.
 - **`mock --serve`** — expose the Arthas HTTP console through your **Spring MVC or WebFlux** app's own port, optionally AES-encrypted. Routes are listed and withdrawn at runtime, are restored when Arthas exits, and never silently override your own mappings.
 
-The deliverable is a single jar, `arthas-plugin-0.1.2.jar`, which **patches the official `arthas-core.jar`**.
+The deliverable is a single jar, `arthas-plugin-0.1.3.jar`, which **patches the official `arthas-core.jar`**.
 
 > 中文说明：[README.zh-CN.md](README.zh-CN.md) · **Docs site: <https://ly1806620741.github.io/arthas-plugin/>** · **Runnable demos: [`demo/springboot-demo`](demo/springboot-demo) (MVC) and [`demo/webflux-demo`](demo/webflux-demo) (reactive)**
 
@@ -42,7 +42,7 @@ The deliverable is a single jar, `arthas-plugin-0.1.2.jar`, which **patches the 
 unzip arthas-bin.zip -d arthas && cd arthas
 
 # 2. Patch it (arthas-core.jar is replaced, the original is kept as arthas-core.jar.bak)
-java -jar /path/to/arthas-plugin-0.1.2.jar
+java -jar /path/to/arthas-plugin-0.1.3.jar
 
 # 3. Attach as usual
 ./as.sh              # or: java -jar arthas-boot.jar
@@ -52,7 +52,7 @@ Check the banner — a non-empty `plugin_version` means the patch is live:
 
 ```text
 version        4.1.7
-plugin_version 0.1.2 (2026-12-24 14:05:11 +08:00)
+plugin_version 0.1.3 (2026-12-24 14:05:11 +08:00)
 ```
 
 `mock` evaluates OGNL, so turn strict mode off once per session:
@@ -192,8 +192,37 @@ mock --clear-all
 | `--clear-all` | Remove every mock | - |
 | `--regex` | Match class / method names as regex (default: wildcard `*`, `?`) | - |
 | `-v, --verbose` | Print the decompiled, enhanced bytecode | - |
+| `-c, --classloader` | Only classes loaded by this classloader hash (same as `ognl -c` / `sc -c`) | - |
 
 > Gotcha: `--regex` also applies to class names, so escape `$` in nested class names.
+
+### One class name, several classloaders: `-c`
+
+Spring Boot fat jars, plugin frameworks and hot-reload setups can load the same class name more than once.
+Grab the hash of the loader that owns the class:
+
+```text
+sc -d demo.DemoApplication\$AnimalService | grep classLoaderHash
+#  classLoaderHash   2b71fc7e
+```
+
+then pin the rule to that loader:
+
+```text
+mock -c 2b71fc7e demo.DemoApplication\$AnimalService loadAll -j '{"@type":"demo.DemoApplication$AnimalResult","code":"MOCK","items":[...]}' -a '#this.returnObj=#json'
+```
+
+A wrong hash (or a loader that does not have the class) tells you what is available:
+
+```text
+mock -c deadbeef demo.DemoApplication\$AnimalService load -a '#this.returnObj=null'
+# No class matched in classloader deadbeef: demo.DemoApplication$AnimalService.
+# Loaders that do have it: {2b71fc7e (org.springframework.boot.loader.LaunchedURLClassLoader)=1}
+```
+
+Without `-c` the rule matches by class name, and OGNL is evaluated against **the target class's own classloader**
+(not the thread context loader), so `new com.foo.Bar(...)` and static references resolve to the same copy inside a
+fat jar instead of failing with `ClassNotFoundException`.
 
 ## Per-case routing with `--when` and `#traceId` (off by default, opt in per rule)
 
@@ -501,7 +530,7 @@ chain — start app, attach, `mock --serve`, install rules, assert per trace id,
 command:
 
 ```bash
-python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.2.jar
+python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar arthas-plugin/target/arthas-plugin-0.1.3.jar
 ```
 
 The encrypted route is the same client with key/iv:
@@ -574,6 +603,7 @@ GitHub Actions runs three layers, and **the integration stage uses the built jar
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| `VerifyError: Bad return type` / `IllegalAccessError ... loader 'app'` | Older builds appended the whole `arthas-core.jar` (which ships unrelocated Jackson) to the system classloader, so a fat jar ended up with two copies of Jackson | Since 0.1.3 only a copy with `com/fasterxml/**` stripped is appended; pin `-c <hash>` when one class name has several classloaders |
 | `mock requires \`options strict false\` ...` | Arthas starts with strict mode on | Run `options strict false` |
 | `No class matched: xxx` | Wrong class name, class not loaded, unescaped regex | Confirm with `sc xxx` |
 | `No method matched: xxx` | Wrong method name, or `abstract` / `native` / constructor | Confirm with `sm com.demo.Foo bar` |

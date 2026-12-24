@@ -271,6 +271,45 @@ public class MockCommandTest {
     }
 
     @Test
+    @DisplayName("测试 -c 指定目标类所在 ClassLoader 的 hash 时规则正常安装")
+    void testClassLoaderHashOptionKeepsMatchingClass() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+        CommandProcess commandProcess = mockCommandProcess(instrumentation);
+
+        ClassLoader targetLoader = JsonScalarParamTarget.class.getClassLoader();
+        String hash = Integer.toHexString(System.identityHashCode(targetLoader));
+
+        MockCommand mockCommand = new MockCommand();
+        mockCommand.setClassPattern(JsonScalarParamTarget.class.getName());
+        mockCommand.setMethodPattern("describe");
+        mockCommand.setBeforeOgnl("#this.returnObj=\"HASH-\"+#this.params[0]");
+        mockCommand.setClassLoaderHash(hash);
+
+        mockCommand.process(commandProcess);
+
+        Mockito.verify(commandProcess).end(Mockito.eq(0), Mockito.eq("OK"));
+        Assertions.assertEquals("HASH-7", new JsonScalarParamTarget().describe(7L));
+    }
+
+    @Test
+    @DisplayName("测试 -c 指定不存在的 ClassLoader hash 时给出可读错误并列出可用 hash")
+    void testClassLoaderHashOptionRejectsUnknownHash() throws Throwable {
+        Instrumentation instrumentation = installInstrumentation();
+        CommandProcess commandProcess = mockCommandProcess(instrumentation);
+
+        MockCommand mockCommand = new MockCommand();
+        mockCommand.setClassPattern(JsonScalarParamTarget.class.getName());
+        mockCommand.setMethodPattern("describe");
+        mockCommand.setBeforeOgnl("#this.returnObj=\"x\"");
+        mockCommand.setClassLoaderHash("deadbeef");
+
+        mockCommand.process(commandProcess);
+
+        Mockito.verify(commandProcess).end(Mockito.eq(-1), Mockito.contains("classloader"));
+        Assertions.assertEquals("REAL-7", new JsonScalarParamTarget().describe(7L));
+    }
+
+    @Test
     @DisplayName("测试 -j 支持预载 JSON 数组并通过 OGNL 替换多个入参")
     void testJsonOptionArrayCanBeAssignedToMultipleParameters() throws Throwable {
         Instrumentation instrumentation = installInstrumentation();

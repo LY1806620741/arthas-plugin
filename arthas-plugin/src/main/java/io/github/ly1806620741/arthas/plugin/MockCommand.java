@@ -1,6 +1,16 @@
 package io.github.ly1806620741.arthas.plugin;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.Enumeration;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -28,6 +38,7 @@ import com.alibaba.fastjson2.JSONReader;
 import com.taobao.arthas.common.ReflectUtils;
 import com.taobao.arthas.core.advisor.ArthasMethod;
 import com.taobao.arthas.core.command.express.ExpressException;
+import com.taobao.arthas.core.command.express.Express;
 import com.taobao.arthas.core.command.express.ExpressFactory;
 import com.taobao.arthas.core.command.klass100.RetransformCommand;
 import com.taobao.arthas.core.command.klass100.RetransformCommand.RetransformEntry;
@@ -39,6 +50,7 @@ import com.taobao.arthas.core.shell.command.AnnotatedCommand;
 import com.taobao.arthas.core.shell.command.CommandProcess;
 import com.taobao.arthas.core.shell.session.Session;
 import com.taobao.arthas.core.util.LogUtil;
+import com.taobao.arthas.core.util.ClassLoaderUtils;
 import com.taobao.arthas.core.util.SearchUtils;
 import com.taobao.arthas.core.util.StringUtils;
 import com.taobao.arthas.core.util.affect.EnhancerAffect;
@@ -94,6 +106,7 @@ public class MockCommand extends AnnotatedCommand {
     private boolean verbose = false;
     private boolean traceId = false;
     private String traceIdKey;
+    private String classLoaderHash;
     private String enableRule;
     private String disableRule;
     private String removeRule;
@@ -243,6 +256,13 @@ public class MockCommand extends AnnotatedCommand {
     @Description("List active mocks")
     public void setList(boolean list) {
         this.list = list;
+    }
+
+    @Option(shortName = "c", longName = "classloader")
+    @Description("Classloader hash of the target class (same as `ognl -c` / `sc -c`), e.g. 3d4eac69. "
+            + "Needed when one class name is loaded by several classloaders (Spring Boot fat jar, plugin frameworks)")
+    public void setClassLoaderHash(String classLoaderHash) {
+        this.classLoaderHash = classLoaderHash;
     }
 
     @Option(longName = "regex", flag = true)
@@ -465,6 +485,29 @@ public class MockCommand extends AnnotatedCommand {
                 return;
             }
 
+            ClassLoader selectedClassLoader = null;
+            if (!StringUtils.isBlank(classLoaderHash)) {
+                try {
+                    selectedClassLoader = ClassLoaderUtils.getClassLoader(inst, classLoaderHash);
+                } catch (Throwable e) {
+                    process.end(-1, "Can not find classloader with hashCode: " + classLoaderHash
+                            + ". Use `sc -d " + classPattern + " | grep classLoaderHash` to list the hashes.");
+                    return;
+                }
+                Set<Class<?>> filtered = new LinkedHashSet<>();
+                for (Class<?> candidate : matchingClasses) {
+                    if (candidate.getClassLoader() == selectedClassLoader) {
+                        filtered.add(candidate);
+                    }
+                }
+                if (filtered.isEmpty()) {
+                    process.end(-1, "No class matched in classloader " + classLoaderHash + ": " + classPattern
+                            + ". Loaders that do have it: " + OgnlMockAdvice.describeClassLoaders(matchingClasses));
+                    return;
+                }
+                matchingClasses = filtered;
+            }
+
             EnhancerAffect affect = new EnhancerAffect();
             List<RetransformEntry> entries = new ArrayList<>();
             Map<Class<?>, Set<String>> methodsByTargetClass = new LinkedHashMap<>();
@@ -507,7 +550,8 @@ public class MockCommand extends AnnotatedCommand {
                 }
                 entries.add(new RetransformEntry(targetClass.getName(),
                         enhancedBytes,
-                        hashCode, classLoaderClass));
+                        OgnlMockAdvice.resolveClassLoaderHash(targetClass),
+                        OgnlMockAdvice.resolveClassLoaderName(targetClass)));
             }
 
             // 注册到 Arthas 全局 retransform 管理器
@@ -746,6 +790,63 @@ public class MockCommand extends AnnotatedCommand {
         return superClass != null && superClass != Object.class ? superClass : clazz;
     }
 
+    /**
+     * 往系统 ClassLoader 追加的必须是"去掉冲突包"的副本。
+     *
+     * <p>{@code arthas-core.jar} 里带着未重定位的 Jackson（{@code com/fasterxml/**}）。整包追加后，
+     * Spring Boot fat jar 应用里 Jackson 会被两个 ClassLoader 各加载一份：应用自身（BOOT-INF/lib，
+     * LaunchedURLClassLoader）和系统 ClassLoader（父加载器，父优先），于是 {@code VerifyError: Bad return type}
+     * 或 {@code IllegalAccessError: ... is in unnamed module of loader 'app'}。这里生成一份不含
+     * {@code com/fasterxml/**} 的临时副本再追加，只让插件需要的类对业务类可见。</p>
+     */
+    private static File buildAdviceJar(File sourceJar) throws IOException {
+        File filtered = adviceJarCacheFile(sourceJar);
+        if (filtered.isFile() && filtered.length() > 0) {
+            return filtered;
+        }
+        File target = File.createTempFile(filtered.getName() + ".", ".tmp");
+        try (ZipFile zipFile = new ZipFile(sourceJar);
+                ZipOutputStream out = new ZipOutputStream(new FileOutputStream(target))) {
+            Enumeration<? extends ZipEntry> entries = zipFile.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                String name = entry.getName();
+                if (name.startsWith("com/fasterxml/") || name.startsWith("org/fife/")
+                        || name.startsWith("io/termd/") || name.startsWith("one/profiler/")) {
+                    continue;
+                }
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                ZipEntry copy = new ZipEntry(name);
+                out.putNextEntry(copy);
+                try (InputStream in = zipFile.getInputStream(entry)) {
+                    copyStream(in, out);
+                }
+                out.closeEntry();
+            }
+        }
+        if (filtered.exists() && !filtered.delete()) {
+            logger.debug("Failed to replace cached advice jar {}", filtered);
+        }
+        Files.move(target.toPath(), filtered.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        return filtered;
+    }
+
+    private static File adviceJarCacheFile(File sourceJar) {
+        String tmpDir = System.getProperty("java.io.tmpdir");
+        return new File(tmpDir, "arthas-plugin-advice-" + sourceJar.getName() + "-" + sourceJar.length() + "-"
+                + sourceJar.lastModified() + ".jar");
+    }
+
+    private static void copyStream(InputStream in, OutputStream out) throws IOException {
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            out.write(buffer, 0, read);
+        }
+    }
+
     private static Class<?> ensureAdviceClassesVisible(Instrumentation instrumentation) {
         try {
             if (APPENDED_TO_SYSTEM_CLASSLOADER.compareAndSet(false, true)) {
@@ -755,7 +856,7 @@ public class MockCommand extends AnnotatedCommand {
                 }
                 File currentJar = new File(codeSource.getLocation().toURI().getSchemeSpecificPart());
                 if (currentJar.isFile()) {
-                    instrumentation.appendToSystemClassLoaderSearch(new JarFile(currentJar));
+                    instrumentation.appendToSystemClassLoaderSearch(new JarFile(buildAdviceJar(currentJar)));
                 }
             }
             try {
@@ -1216,6 +1317,30 @@ public class MockCommand extends AnnotatedCommand {
             return ognlContext;
         }
 
+        private static String resolveClassLoaderHash(Class<?> clazz) {
+            try {
+                return Integer.toHexString(System.identityHashCode(clazz.getClassLoader()));
+            } catch (Throwable e) {
+                logger.debug("Failed to resolve classloader hash for {}", clazz.getName(), e);
+                return null;
+            }
+        }
+
+        private static String resolveClassLoaderName(Class<?> clazz) {
+            ClassLoader classLoader = clazz.getClassLoader();
+            return classLoader == null ? null : classLoader.getClass().getName();
+        }
+
+        /** 同一个类名可能被多个 ClassLoader 加载，把各自的 hash 列出来方便用户挑 {@code -c}。 */
+        private static String describeClassLoaders(Set<Class<?>> classes) {
+            Map<String, Integer> counts = new LinkedHashMap<>();
+            for (Class<?> clazz : classes) {
+                counts.merge(resolveClassLoaderHash(clazz) + " (" + resolveClassLoaderName(clazz) + ")", 1,
+                        Integer::sum);
+            }
+            return counts.toString();
+        }
+
         private static void bindJsonArgumentIfNecessary(OgnlContext ognlContext,
                 Class<?> clazz,
                 String methodName,
@@ -1277,8 +1402,14 @@ public class MockCommand extends AnnotatedCommand {
         private static Object getExpressionResult(String express, OgnlContext ognlContext, boolean strict)
                 throws ExpressException {
             StrictState strictState = syncStrictState(strict);
+            ClassLoader classLoader = ognlContext == null ? null : ognlContext.getLoader();
             try {
-                return ExpressFactory.threadLocalExpress(ognlContext).get(normalizeMockExpression(express));
+                // 绑定目标类自己的 ClassLoader：fat jar / 多加载器应用里，TCCL 不一定是目标类所在加载器，
+                // 用 TCCL 会让 new / 静态引用解析到另一份类（表现为 ClassNotFound 或类重复加载）
+                Express expressInstance = classLoader == null
+                        ? ExpressFactory.threadLocalExpress(ognlContext)
+                        : ExpressFactory.unpooledExpress(classLoader).bind(ognlContext);
+                return expressInstance.get(normalizeMockExpression(express));
             } finally {
                 restoreStrictState(strictState);
             }
