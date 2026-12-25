@@ -19,26 +19,30 @@ backup to roll back).
 
 ## Why this enhancement exists
 
-`watch` / `trace` / `stack` answer "what happened". Debugging and integration testing usually need the other half
-of that power — "I want it to be a different value".
+Two problems kept showing up while debugging against a shared environment.
 
-| Pain | Where vanilla Arthas stops | What this plugin does |
-| --- | --- | --- |
-| Verify "does my fallback branch work when the downstream returns X?" | `watch` / `trace` only observe; you either change code and redeploy, or stand up a stub service | `mock` swaps the return value / exception / arguments of one method at runtime |
-| One method, different results per request | Rewrite the rule, then rewrite it back | One rule per `--when` condition, split by traceId, arguments, or caller |
-| telnet is firewalled in a container or behind a bastion | Open your own tunnel | `mock --serve` mounts the console on the app's own HTTP port (MVC and WebFlux, optionally AES) |
+**1. JaCoCo fields drowned the useful output.** The environment runs a JaCoCo agent for coverage, and it adds a
+`private static transient boolean[] $jacocoData` field to every instrumented class. Arthas prints static fields too,
+so every `watch` / `tt` output ended with a few lines of `@boolean[][]` and the business fields I actually wanted were
+pushed below them. That rendering is Arthas' own logic, so fixing it means forking — instead the patch adds a
+`volatile` switch on `GlobalOptions`, `ignore-jacoco-field` (default `true`), that skips `$jacoco*` fields while
+rendering object views. Display only; coverage collection is untouched.
 
-**Why filter `$jacocoData`.** JaCoCo's `-javaagent` adds a `private static transient boolean[] $jacocoData` field to
-every instrumented class. Arthas prints static fields too, so every `watch` / `tt` output ends with a trailing
-`@boolean[][]` block that pushes the real business fields out of sight. That rendering lives inside Arthas — fixing it
-means forking. So the patch adds a `volatile` switch on `GlobalOptions`, `ignore-jacoco-field` (**default `true`**),
-that skips `$jacoco*` fields while rendering object views: display only, no effect on coverage collection, no effect
-on the rest of `watch` output.
+**2. I needed fault injection, but had nowhere to put ChaosBlade / JVM-Sandbox.** Integration testing keeps asking for
+"make this downstream time out, return 500, or just throw", and for a way to exercise the upper layers while the
+downstream is not ready yet. The proper tool is ChaosBlade or JVM-Sandbox, but on customer sites, inside containers, or
+where only the app port is reachable, installing them is often impossible — and changing infrastructure just to verify
+one branch is the wrong trade. Arthas is already inside the process and `watch` / `trace` can only observe, so the
+missing piece was a way to change: `mock` makes a method return a fake value, throw a chosen exception, or take
+different arguments at runtime — no restart, no code change, no redeploy.
 
-**Why not change Arthas itself.** Every change is a patch applied to `arthas-core.jar` at merge time; the merge
-verifies the target is exactly 4.1.7, backs the original up to `.bak`, and rolling back is deleting a file. Business
-classes only gain calls to two dependency-free classes in `bootstrap` (`MockBridge` / `MockResult`, a few KB);
-OGNL evaluation and the rule table stay inside Arthas' own loader:
+One more constraint from the same environments: telnet is usually blocked and only the app's own port is reachable, so
+`mock --serve` mounts the console there and scripts drive it over plain HTTP (MVC and WebFlux, optionally AES).
+
+**Why a plugin instead of patching Arthas.** Every change is a patch applied to `arthas-core.jar` at merge time; the
+merge verifies the target is exactly 4.1.7, backs the original up to `.bak`, and rolling back is deleting a file.
+Business classes only gain calls to two dependency-free classes in `bootstrap` (`MockBridge` / `MockResult`), while
+OGNL evaluation and the rule table stay in Arthas' own loader:
 
 ```text
 business class ──direct call──▶ MockBridge (bootstrap) ──reflection──▶ OgnlMockAdvice (Arthas loader)

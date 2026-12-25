@@ -16,33 +16,34 @@
 
 > English: [README.md](README.md) · 文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html> · 可跑示例：[`demo/springboot-demo`](demo/springboot-demo)（MVC）、[`demo/webflux-demo`](demo/webflux-demo)（WebFlux）
 
-## 为什么要做这些增强
+## 为什么做这些增强
 
-`watch` / `trace` / `stack` 回答"发生了什么"，但排障和联调常缺另一半能力——"我想让它是另一个值"。
+起因是两个联调时反复撞上的场景。
 
-| 痛点 | 原生命令的边界 | 这个插件的做法 |
-| --- | --- | --- |
-| 想验证"下游返回某个值时，我的降级分支对不对" | `watch` / `trace` 只能看，改不了返回值，只能改代码重发或临时起一个 mock 服务 | `mock` 在运行时把这个方法的返回值 / 异常 / 入参换掉 |
-| 同一个方法，不同请求要拿到不同结果 | 只能反复改规则再改回来 | 一条规则一个 `--when` 条件，按 traceId、入参、调用方分流 |
-| 跳板机或容器里 telnet 端口不通 | 只能自己开隧道 | `mock --serve` 把控制台挂到应用自己的 HTTP 端口，MVC / WebFlux 都支持，可选 AES |
+**一、JaCoCo 的变量把关键输出挤没了。** 环境里挂着 JaCoCo agent 采覆盖率，它给每个插桩类加一个
+`private static transient boolean[] $jacocoData`。Arthas 打印对象时连静态字段一起列，于是每条
+`watch` / `tt` 输出后面都拖着几行 `@boolean[][]`，真正想看的那几个业务字段得往下翻。
+这是 Arthas 自己的渲染逻辑，改它就得 fork；所以补丁在 `GlobalOptions` 上加了一个 `volatile` 开关
+`ignore-jacoco-field`（默认 true），渲染对象视图时跳过 `$jacoco*` 字段。只影响显示，不影响覆盖率采集。
 
-**为什么要过滤 `$jacocoData`。** JaCoCo 的 `-javaagent` 会往每个被插桩的类里塞一个
-`private static transient boolean[] $jacocoData`。Arthas 打印对象时连静态字段一起列，
-于是每一条 `watch` / `tt` 输出后面都拖着一串 `@boolean[][]`，真正的业务字段被挤到下面。
-这部分是 Arthas 本体的渲染逻辑，想改就得 fork。所以补丁在 `GlobalOptions` 上加了一个
-`volatile` 开关 `ignore-jacoco-field`（**默认 true**），渲染对象视图时跳过所有 `$jacoco*` 字段：
-只影响显示，不影响覆盖率采集，也不影响 `watch` 的其它输出。
+**二、要做故障注入，但环境里搭不了 ChaosBlade / JVM-Sandbox。** 联调经常需要"让这个下游返回超时、返回 500，
+或者直接抛异常"，以及下游还没 ready 时先把上层分支跑通。正规做法是装 ChaosBlade 或 JVM-Sandbox，但客户现场、
+容器里、只放行应用端口的环境往往装不了，也不该为了验证一条分支去动基础设施。Arthas 反正已经在进程里，
+而 `watch` / `trace` 只能看不能改，那就补一个能改的：`mock` 让方法在运行期返回假值、抛指定异常、改掉入参，
+不重启、不改代码、不发版。
 
-**为什么不直接改 Arthas 本体。** 改动都以补丁形式落在 `arthas-core.jar` 上，合并时校验目标版本必须是
-4.1.7，原文件备份成 `.bak`，回退就是删文件。业务类只会多出对 bootstrap 里两个零依赖类
-（`MockBridge` / `MockResult`，共几 KB）的调用，OGNL 求值和规则表都留在 Arthas 自己的加载器里：
+顺带一个环境约束：这类机器通常 telnet 不通，只能访问应用自己的端口，所以 `mock --serve` 把控制台挂到应用端口上，
+脚本用普通 HTTP 下发命令（MVC / WebFlux 都支持，可选 AES）。
+
+**为什么做成插件而不是改 Arthas。** 改动以补丁形式落在 `arthas-core.jar` 上，合并时校验版本必须是 4.1.7，
+原文件备份成 `.bak`，回退就是删文件。业务类只多出对 bootstrap 里两个零依赖类（`MockBridge` / `MockResult`）的调用，
+OGNL 求值和规则表都留在 Arthas 自己的加载器里：
 
 ```text
 应用类 ──直接调用──▶ MockBridge (bootstrap) ──反射──▶ OgnlMockAdvice (Arthas 加载器)
 ```
 
-这样 fat jar / Spring Boot 应用不会出现"两份 Jackson"之类的 `VerifyError`，业务侧的类加载器也看不到
-任何 Arthas 实现类。
+这样 fat jar / Spring Boot 应用不会出现"两份 Jackson"式的 `VerifyError`，业务侧也看不到任何 Arthas 实现类。
 
 ## 主要增强点
 
