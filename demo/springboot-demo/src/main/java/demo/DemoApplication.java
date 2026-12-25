@@ -40,6 +40,11 @@ public class DemoApplication {
         public Order load(long id) {
             return new Order(id, "REAL-" + id, 99.0);
         }
+
+        /** Takes an object argument, so {@code -j ... -b '#this.params[0]=#json'} has something real to patch. */
+        public Order save(Order order) {
+            return new Order(order.getId(), order.getNo() + "-saved", order.getAmount());
+        }
     }
 
     public static class Order {
@@ -214,6 +219,14 @@ public class DemoApplication {
             } finally {
                 org.slf4j.MDC.remove("traceId");
             }
+        }
+
+        /** Feeds {@code OrderService#save(Order)} so the object-argument examples are observable over HTTP. */
+        @GetMapping("/order/save")
+        public ResponseEntity<Order> orderSave(@org.springframework.web.bind.annotation.RequestParam long id,
+                @org.springframework.web.bind.annotation.RequestParam String no,
+                @org.springframework.web.bind.annotation.RequestParam double amount) {
+            return new ResponseEntity<Order>(orderService.save(new Order(id, no, amount)), HttpStatus.OK);
         }
 
         @GetMapping("/hello")

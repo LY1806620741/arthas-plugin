@@ -96,7 +96,8 @@ class MockCommandCliParsingTest {
         Assertions.assertFalse(description.contains(" -s "), "help 中不应再出现不存在的 -s 选项:\n" + description);
         Assertions.assertTrue(description.contains("-e 'new java.lang.IllegalStateException"),
                 "help 应给出可直接执行的 -e 示例:\n" + description);
-        Assertions.assertTrue(description.contains("-a 'null'"), "执行后修改返回值的示例应使用 -a:\n" + description);
+        Assertions.assertTrue(description.contains("-a '#this.returnObj=null'"),
+                "执行后修改返回值的示例应使用 -a 且真的改返回值:\n" + description);
 
         String summary = MockCommand.class.getAnnotation(Summary.class).value();
         Assertions.assertTrue(summary.contains("4.1.7"), "Summary 中的 Arthas 版本应与 pom 保持一致: " + summary);

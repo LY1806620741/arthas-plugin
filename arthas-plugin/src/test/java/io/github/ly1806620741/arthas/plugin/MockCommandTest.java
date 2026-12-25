@@ -77,9 +77,9 @@ public class MockCommandTest {
     void testDescriptionContainsDoublePolymorphismJsonExample() {
         Description description = MockCommand.class.getAnnotation(Description.class);
         Assertions.assertNotNull(description);
-        Assertions.assertTrue(description.value().contains("双层多态预解析示例(外层容器+内层元素都带@type)"));
-        Assertions.assertTrue(description.value().contains("\"@type\":\"com.demo.GenericListResult\""));
-        Assertions.assertTrue(description.value().contains("\"@type\":\"com.demo.Dog\""));
+        Assertions.assertTrue(description.value().contains("双层多态(外层容器也带 @type)"));
+        Assertions.assertTrue(description.value().contains("\"@type\":\"demo.DemoApplication$AnimalResult\""));
+        Assertions.assertTrue(description.value().contains("\"@type\":\"demo.DemoApplication$Dog\""));
         Assertions.assertTrue(description.value().contains("#this.params[0]=#json"));
     }
 

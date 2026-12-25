@@ -51,28 +51,22 @@ import ognl.OgnlRuntime;
 
 @Name("mock")
 @Summary("Arthas 4.1.7 自定义Mock命令：动态mock指定类的指定方法返回值/抛出异常/修改入参，无侵入不重启")
-@Description("Mock命令使用示例：\n" +
-        "  1. 立即返回固定值: mock com.demo.UserService getUserById -b '{\"id\":100,\"name\":\"mock-user\"}'\n" +
-        "  2. 执行后修改返回值: mock com.demo.OrderService getOrder -a 'null'\n" +
-        "  3. 抛出指定异常(方法体不执行): mock com.demo.PayService pay -e 'new java.lang.IllegalStateException(\"支付失败\")'\n" +
-        "  4. 修改方法入参: mock com.demo.UserService updateUser -b '[0, {\"id\":1,\"name\":\"modify\"}]'\n" +
-        "  5. 清除指定mock: mock com.demo.UserService getUserById --clear\n" +
-        "  6. 查看当前mock列表: mock --list\n" +
-        "  7. 清除全部mock: mock --clear-all\n" +
-        "  8. -j 预载JSON后修改返回值: mock com.demo.UserService getUser -j '{\"id\":1,\"profile\":{\"name\":\"arthas\"}}' -a '#json.profile.name=\"changed\",#this.returnObj=#json'\n" +
-        "  9. -j 预载JSON后替换单个对象入参,arthas受限无法输入中文可以用unicode输入: mock com.demo.UserService save -j '{\"profile\":{\"name\":\"arthas\\u4E2D\\u6587\"}}' -b '#json.profile.name=\"patched\",#this.params[0]=#json,#this.skip=false'\n" +
-        " 10. -j 预载JSON数组后替换多个入参: mock com.demo.OrderService create -j '[\"mock\", {\"id\":1}]' -b '#this.params[0]=#json[0],#this.params[1]=#json[1],#this.skip=false'\n" +
-        " 11. JSON支持@type指定具体对象类型: mock com.demo.AnimalService load -j '{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}' -a '#this.returnObj=#json'\n" +
-        " 12. 双层多态预解析示例(外层容器+内层元素都带@type): mock com.demo.AnimalService save -j '{\"@type\":\"com.demo.GenericListResult\",\"items\":[{\"@type\":\"com.demo.Dog\",\"name\":\"arthas\"}]}' -b '#json.items[0].name=\"patched\",#this.params[0]=#json,#this.skip=false'\n" +
-        " 13. 执行后抛异常: mock com.demo.PayService pay -a '#this.throwExp=new java.lang.IllegalStateException(\"支付失败\")'\n" +
-" 14. 按 traceId 分流(规则加 --trace-id 后 #traceId 自动识别 MDC/OpenTelemetry/SkyWalking): mock com.demo.OrderService getOrder --trace-id --when '#traceId.startsWith(\"aaaa\")' -a '#this.returnObj=new com.demo.Order(\"CASE-A\", 1)'\n" +
-" 15. 同一方法多条规则, 不同 case 不同效果: mock com.demo.OrderService getOrder --trace-id --when '#traceId.startsWith(\"bbbb\")' -a '#this.returnObj=new com.demo.Order(\"CASE-B\", 2)'\n" +
-" 16. 把 traceId 塞进返回值: mock com.demo.OrderService getOrder --trace-id -a '#this.returnObj=\"trace=\"+#traceId'\n" +
-" 17. 先看 traceId 藏在哪(不装规则、不改状态): mock --trace-id; 指定 MDC key: mock ... --trace-id-key requestId --trace-id\n" +
-" 18. 按 id 管理整条规则(--list 里每条开头的 #N): mock --disable 3 / mock --enable 3 / mock --remove 3\n" +
-" 19. 把 Arthas 控制台挂到应用端口(脚本用HTTP下发,端口自动探测): mock --serve\n" +
-" 20. 换路径/加密: mock --serve --serve-route /diag/** --encrypt --encrypt-secret demo-key:0123456789abcdef\n" +
-" 21. 撤掉本插件注入的所有控制台入口: mock --serve-off\n")
+@Description("Mock命令使用示例(下面的类名都取 demo/springboot-demo，可照着跑)：\n" +
+        "  1. 直接返回假对象, 方法体不执行: mock demo.DemoApplication\\$OrderService load -b '#this.returnObj=new demo.DemoApplication$Order(0L,\"MOCK-1\",0.01)'\n" +
+        "  2. 真实逻辑照跑, 只换返回值: mock demo.DemoApplication\\$OrderService load -a '#this.returnObj=null'\n" +
+        "  3. 抛指定异常, 方法体不执行: mock demo.DemoApplication\\$OrderService load -e 'new java.lang.IllegalStateException(\"支付失败\")'\n" +
+        "  4. -j 造对象, 返回接口时用 @type 指定实现: mock demo.DemoApplication\\$AnimalService load -j '{\"@type\":\"demo.DemoApplication$Dog\",\"name\":\"lucky\",\"breed\":\"corgi\"}' -a '#this.returnObj=#json'\n" +
+        "  5. 双层多态(外层容器也带 @type): mock demo.DemoApplication\\$AnimalService loadAll -j '{\"@type\":\"demo.DemoApplication$AnimalResult\",\"code\":\"MOCK\",\"items\":[{\"@type\":\"demo.DemoApplication$Cat\",\"name\":\"mimi\",\"indoor\":true}]}' -a '#this.returnObj=#json'\n" +
+        "  6. -j 替换对象入参后继续执行真实逻辑: mock demo.DemoApplication\\$OrderService save -j '{\"id\":9,\"no\":\"JSON-NO\",\"amount\":1.5}' -b '#this.params[0]=#json,#this.skip=false'\n" +
+        "  7. 按入参条件只对某一种调用生效: mock demo.DemoApplication\\$OrderService load --when '#this.params[0] == 42L' -e 'new java.lang.IllegalStateException(\"boom\")'\n" +
+        "  8. 按 traceId 分流(加 --trace-id 才解析 #traceId): mock demo.DemoApplication\\$OrderService load --trace-id --when '#traceId.startsWith(\"aaaa\")' -a '#this.returnObj=new demo.DemoApplication$Order(0L,\"VIP\",0.01)'\n" +
+        "  9. 先看 traceId 藏在哪(不装规则): mock --trace-id ; 指定 MDC key: mock ... --trace-id-key requestId --trace-id\n" +
+        " 10. 按 id 管理整条规则: mock --list / --disable N / --enable N / --remove N / --clear / --clear-all\n" +
+        " 11. 同一个类被多个 ClassLoader 加载时(同 ognl -c): mock -c 2b71fc7e demo.DemoApplication\\$OrderService load -a '#this.returnObj=null'\n" +
+        " 12. 类名/方法名按正则批量匹配: mock demo.MathGame prime.* --regex -b '#this.returnObj=@java.util.Arrays@asList(99991,99989)'\n" +
+        " 13. -v 打印增强后的字节码: mock ... -v\n" +
+        " 14. 把控制台挂到应用端口给脚本下发: mock --serve --serve-route /arthas/** ; 换路径+加密: mock --serve --serve-route /diag/** --encrypt --encrypt-secret demo-key:0123456789abcdef ; 一次全撤: mock --serve-off\n" +
+        " 注意: 同一方法上不带 --when 的规则互斥(后装的顶掉前一条); 用 OGNL/JSON 前先 options strict false。")
 public class MockCommand extends AnnotatedCommand {
 
     private static final Logger logger = LoggerFactory.getLogger(MockCommand.class);

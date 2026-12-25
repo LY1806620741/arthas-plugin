@@ -279,6 +279,12 @@ jobs:
           jar="$(ls downloaded-artifact/arthas-plugin-*.jar | head -1)"
           python3 tools/python-mock/demo_client_drives_mock.py --plugin-jar "$jar" 2>&1 | tee python-client-e2e.log
 
+      - name: Every mock/options sample in the README, run for real (real attach)
+        shell: bash
+        run: |
+          jar="$(ls downloaded-artifact/arthas-plugin-*.jar | head -1)"
+          python3 tools/python-mock/readme_cases_demo.py --plugin-jar "$jar" 2>&1 | tee readme-cases-e2e.log
+
       - name: JaCoCo field filter regression (real agent, real attach)
         shell: bash
         run: |
@@ -292,6 +298,7 @@ jobs:
           name: python-mock-logs
           path: |
             python-client-e2e.log
+            readme-cases-e2e.log
             jacoco-field-e2e.log
             .cache/python-mock-demo/*.log
           if-no-files-found: warn

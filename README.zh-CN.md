@@ -106,13 +106,13 @@ options strict false
 
 ```text
 # 直接返回假对象（方法体不执行）
-mock com.demo.OrderService getOrder -b '#this.returnObj=new com.demo.Order("MOCK-1", 0.01)'
+mock demo.DemoApplication\$OrderService load -b '#this.returnObj=new demo.DemoApplication$Order(0L,"MOCK-1",0.01)'
 
 # 真实逻辑照跑，只换结果（-a 不短路方法体，覆盖率统计也不受影响）
-mock com.demo.OrderService getOrder -a '#this.returnObj=null'
+mock demo.DemoApplication\$OrderService load -a '#this.returnObj=null'
 
 # 造异常，验证降级/重试
-mock com.demo.PayService pay -e 'new java.lang.IllegalStateException("支付失败")'
+mock demo.DemoApplication\$OrderService load -e 'new java.lang.IllegalStateException("支付失败")'
 
 # 用 JSON 造对象；返回类型是接口时用 @type 指定实现
 mock demo.DemoApplication\$AnimalService load \
@@ -124,11 +124,21 @@ curl localhost:8080/animal
 # {"name":"lucky","breed":"corgi"}      # 原文 {"name":"real-dog","breed":"unknown"}
 ```
 
-改入参但继续执行真实逻辑，靠 `#this.skip=false`：
+改入参但继续执行真实逻辑，靠 `#this.skip=false`。`#json` 会按目标方法的签名转成参数类型，
+所以这里给的是 `Order` 的字段：
 
 ```text
-mock com.demo.UserService save -j '{"name":"arthas"}' -b '#this.params[0]=#json,#this.skip=false'
+mock demo.DemoApplication\$OrderService save \
+  -j '{"id":9,"no":"JSON-NO","amount":1.5}' -b '#this.params[0]=#json,#this.skip=false'
 ```
+
+```bash
+curl 'localhost:8080/order/save?id=1&no=X&amount=2.5'
+# {"id":9,"no":"JSON-NO-saved","amount":1.5}    # 入参被换成 JSON 那个 Order，save 的方法体照跑
+```
+
+同一个方法上不带 `--when` 的规则是互斥的（后装的会顶掉前面那条 `没有 --when` 的），
+换着试的时候先 `mock ... --clear` 或 `mock --clear-all`。
 
 装完看一眼，每条规则带 id、条件、开关状态：
 
@@ -156,10 +166,10 @@ mock --list
 同一类名被多个 ClassLoader 加载（fat jar、热部署、插件框架）时用 `-c`；写错会告诉你有哪些可用：
 
 ```text
-sc -d demo.DemoApplication\$AnimalService | grep classLoaderHash
-#  classLoaderHash   2b71fc7e
+sc -d demo.DemoApplication\$AnimalService
+# classLoaderHash   2b71fc7e        # 每次启动都可能不同，以你这条输出为准
 
-mock -c 2b71fc7e demo.DemoApplication\$AnimalService load -a '#this.returnObj=null'
+mock -c <hash> demo.DemoApplication\$AnimalService load -a '#this.returnObj=null'
 
 mock -c deadbeef demo.DemoApplication\$AnimalService load -a '#this.returnObj=null'
 # No class matched in classloader deadbeef: demo.DemoApplication$AnimalService.
@@ -172,22 +182,22 @@ mock -c deadbeef demo.DemoApplication\$AnimalService load -a '#this.returnObj=nu
 `#traceId` 默认**不解析**（零开销），哪条规则要用就给它加 `--trace-id`：
 
 ```text
-mock com.demo.OrderService getOrder --trace-id --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new com.demo.Order("VIP", 0.01)'
-mock com.demo.OrderService getOrder --trace-id --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=null'
-mock com.demo.OrderService getOrder -a '#this.returnObj=null'      # 其余情况
+mock demo.DemoApplication\$OrderService load --trace-id --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new demo.DemoApplication$Order(0L,"VIP",0.01)'
+mock demo.DemoApplication\$OrderService load --trace-id --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=null'
+mock demo.DemoApplication\$OrderService load -a '#this.returnObj=null'      # 其余情况
 ```
 
 `--when` 不限于 traceId，入参、调用方、任何 OGNL 条件都行：
 
 ```text
-mock com.demo.OrderService getOrder --when '#this.params[0] == 42L' -e 'new java.lang.IllegalStateException("boom")'
+mock demo.DemoApplication\$OrderService load --when '#this.params[0] == 42L' -e 'new java.lang.IllegalStateException("boom")'
 ```
 
 按 id 管整条规则，被关掉的那条不再参与匹配：
 
 ```text
 mock --list
-# 1 com.demo.OrderService#getOrder [enabled=true, when=#traceId.startsWith("aaaa"), ...]
+# 1 demo.DemoApplication$OrderService#load [enabled=true, when=#traceId.startsWith("aaaa"), ...]
 mock --disable 1
 mock --enable 1
 mock --remove 1
@@ -259,7 +269,8 @@ mvn -pl arthas-plugin clean package -DskipTests          # 1. 出制品
 mvn -pl arthas-plugin test                               # 2. 单测（含文档一致性校验）
 mvn -pl arthas-plugin verify                             # 3. 制品级集成测试（真 attach）
 python3 tools/python-mock/demo_client_drives_mock.py     # 4. HTTP 全链路
-python3 tools/python-mock/jacoco_field_demo.py           # 5. JaCoCo 共存 + 覆盖率报告
+python3 tools/python-mock/readme_cases_demo.py           # 5. 把 README 里的每条示例真跑一遍
+python3 tools/python-mock/jacoco_field_demo.py           # 6. JaCoCo 共存 + 覆盖率报告
 ```
 
 | CI job | 做什么 | 输入 |
@@ -267,7 +278,7 @@ python3 tools/python-mock/jacoco_field_demo.py           # 5. JaCoCo 共存 + �
 | `build` | 打包，出 jar + sha256 | 源码 |
 | `unit-test` | 75 单测 + `tools/docs/check_site.py` | 源码 |
 | `integration-test` | 校验 artifact sha256，真 attach 跑 19 个 IT | 制品 |
-| `python-mock` | 20 项契约 + mock 全链路 e2e + JaCoCo e2e | 制品 |
+| `python-mock` | 20 项契约 + mock 全链路 e2e + README 示例 e2e + JaCoCo e2e | 制品 |
 | `release` | 建 Release、传资产（仅 tag 或手动触发） | 制品 |
 
 ## 排错表

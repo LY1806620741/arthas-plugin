@@ -114,13 +114,13 @@ options strict false
 
 ```text
 # Return a fake object (body does not run)
-mock com.demo.OrderService getOrder -b '#this.returnObj=new com.demo.Order("MOCK-1", 0.01)'
+mock demo.DemoApplication\$OrderService load -b '#this.returnObj=new demo.DemoApplication$Order(0L,"MOCK-1",0.01)'
 
 # Run the real logic, replace only the result (-a does not skip the body, so coverage is unaffected)
-mock com.demo.OrderService getOrder -a '#this.returnObj=null'
+mock demo.DemoApplication\$OrderService load -a '#this.returnObj=null'
 
 # Throw, to exercise fallback or retry paths
-mock com.demo.PayService pay -e 'new java.lang.IllegalStateException("payment failed")'
+mock demo.DemoApplication\$OrderService load -e 'new java.lang.IllegalStateException("payment failed")'
 
 # Build the object from JSON; use @type when the return type is an interface
 mock demo.DemoApplication\$AnimalService load \
@@ -132,11 +132,21 @@ curl localhost:8080/animal
 # {"name":"lucky","breed":"corgi"}      # was {"name":"real-dog","breed":"unknown"}
 ```
 
-Rewrite an argument but keep running the real body with `#this.skip=false`:
+Rewrite an argument but keep running the real body with `#this.skip=false`. `#json` is converted to the parameter
+type from the target method's signature, so the JSON carries `Order` fields:
 
 ```text
-mock com.demo.UserService save -j '{"name":"arthas"}' -b '#this.params[0]=#json,#this.skip=false'
+mock demo.DemoApplication\$OrderService save \
+  -j '{"id":9,"no":"JSON-NO","amount":1.5}' -b '#this.params[0]=#json,#this.skip=false'
 ```
+
+```bash
+curl 'localhost:8080/order/save?id=1&no=X&amount=2.5'
+# {"id":9,"no":"JSON-NO-saved","amount":1.5}    # argument swapped for the JSON Order, body still runs
+```
+
+Rules without `--when` on one method are mutually exclusive (a new catch-all replaces the previous
+catch-all), so when trying them one by one, `mock ... --clear` or `mock --clear-all` first.
 
 List what is installed — each rule shows its id, condition and state:
 
@@ -165,10 +175,10 @@ When one class name is loaded by several ClassLoaders (fat jar, hot reload, plug
 a wrong hash lists the ones that do have it:
 
 ```text
-sc -d demo.DemoApplication\$AnimalService | grep classLoaderHash
-#  classLoaderHash   2b71fc7e
+sc -d demo.DemoApplication\$AnimalService
+# classLoaderHash   2b71fc7e        # may differ on every start; use your own output
 
-mock -c 2b71fc7e demo.DemoApplication\$AnimalService load -a '#this.returnObj=null'
+mock -c <hash> demo.DemoApplication\$AnimalService load -a '#this.returnObj=null'
 
 mock -c deadbeef demo.DemoApplication\$AnimalService load -a '#this.returnObj=null'
 # No class matched in classloader deadbeef: demo.DemoApplication$AnimalService.
@@ -181,22 +191,22 @@ Attach several rules to one method; they match in registration order and the fir
 `--when` is the fallback. `#traceId` is **not resolved by default** (zero cost) — opt in per rule with `--trace-id`:
 
 ```text
-mock com.demo.OrderService getOrder --trace-id --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new com.demo.Order("VIP", 0.01)'
-mock com.demo.OrderService getOrder --trace-id --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=null'
-mock com.demo.OrderService getOrder -a '#this.returnObj=null'      # everything else
+mock demo.DemoApplication\$OrderService load --trace-id --when '#traceId.startsWith("aaaa")' -a '#this.returnObj=new demo.DemoApplication$Order(0L,"VIP",0.01)'
+mock demo.DemoApplication\$OrderService load --trace-id --when '#traceId.startsWith("bbbb")' -a '#this.returnObj=null'
+mock demo.DemoApplication\$OrderService load -a '#this.returnObj=null'      # everything else
 ```
 
 `--when` is just OGNL — arguments, caller, anything:
 
 ```text
-mock com.demo.OrderService getOrder --when '#this.params[0] == 42L' -e 'new java.lang.IllegalStateException("boom")'
+mock demo.DemoApplication\$OrderService load --when '#this.params[0] == 42L' -e 'new java.lang.IllegalStateException("boom")'
 ```
 
 Manage whole rules by id; a disabled rule stops participating in matching:
 
 ```text
 mock --list
-# 1 com.demo.OrderService#getOrder [enabled=true, when=#traceId.startsWith("aaaa"), ...]
+# 1 demo.DemoApplication$OrderService#load [enabled=true, when=#traceId.startsWith("aaaa"), ...]
 mock --disable 1
 mock --enable 1
 mock --remove 1
@@ -275,7 +285,8 @@ mvn -pl arthas-plugin clean package -DskipTests          # 1. artifact
 mvn -pl arthas-plugin test                               # 2. unit tests (incl. docs consistency)
 mvn -pl arthas-plugin verify                             # 3. artifact-level ITs (real attach)
 python3 tools/python-mock/demo_client_drives_mock.py     # 4. HTTP end to end
-python3 tools/python-mock/jacoco_field_demo.py           # 5. JaCoCo coexistence + coverage report
+python3 tools/python-mock/readme_cases_demo.py           # 5. run every sample in this README, for real
+python3 tools/python-mock/jacoco_field_demo.py           # 6. JaCoCo coexistence + coverage report
 ```
 
 | CI job | What it does | Input |
@@ -283,7 +294,7 @@ python3 tools/python-mock/jacoco_field_demo.py           # 5. JaCoCo coexistence
 | `build` | package, produce jar + sha256 | source |
 | `unit-test` | 75 unit tests + `tools/docs/check_site.py` | source |
 | `integration-test` | verify artifact sha256, run 19 ITs with a real attach | artifact |
-| `python-mock` | 20 contract tests + mock e2e + JaCoCo e2e | artifact |
+| `python-mock` | 20 contract tests + mock e2e + README-samples e2e + JaCoCo e2e | artifact |
 | `release` | create the release, upload assets (tag or manual only) | artifact |
 
 ## Troubleshooting

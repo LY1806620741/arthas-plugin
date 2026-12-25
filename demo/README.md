@@ -19,6 +19,13 @@ curl -s localhost:8080/order/1 -H 'X-Trace-Id: aaaa-1'
 - `--trace-id --when '#traceId.startsWith("aaaa")'` → routing by the trace id put into MDC by `OrderController`
   (`#traceId` is off by default; only rules with `--trace-id` resolve it)
 
+`OrderService.save(Order)` takes an object argument, so the `-j`/`#json` argument-rewrite demos have something real
+to patch — the endpoint echoes whatever `save` returns:
+
+```bash
+curl -s 'localhost:8080/order/save?id=1&no=X&amount=2.5'      # {"id":1,"no":"X-saved","amount":2.5}
+```
+
 `X-Trace-Id` is copied into SLF4J MDC under the key `traceId`, which is exactly what `mock`'s `#traceId` variable reads (when the rule opts in with `--trace-id`).
 
 `AnimalService` covers the polymorphism (`@type`) demos — `load()` declares `Animal`, `loadAll()` declares
