@@ -72,6 +72,11 @@
       with per-trace-id routing and a <code>#traceId</code> variable that is off by default), and
       <code>mock --serve</code> (expose the Arthas console through your own Spring MVC / WebFlux port, and withdraw it again).
     </p>
+    <p class="tag" style="opacity:.85">
+      <strong>Scope: integration / test environments, not production.</strong>
+      It is an injection-style enhancement: it patches your own <code>arthas-core.jar</code> and weaves into business
+      classes, because the new Arthas architecture offers no third-party plugin mechanism.
+    </p>
     <div class="badges">
       <a href="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml"><img alt="build" src="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml/badge.svg"></a>
       <img alt="tests" src="https://img.shields.io/badge/tests-75%20unit%20%2B%2019%20integration-brightgreen.svg">

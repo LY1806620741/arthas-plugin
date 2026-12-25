@@ -14,6 +14,9 @@
 交付物只有一个 jar：`arthas-plugin-0.1.8.jar`。它不替换 Arthas，而是把补丁和命令**合进你现有的
 `arthas-core.jar`**（原文件自动备份为 `arthas-core.jar.bak`，删掉备份即回退）。
 
+> **适用范围：联调 / 测试环境，不建议用到生产。** 它是"注入型增强"——改的是你自己的那份 `arthas-core.jar`，
+> 还会织入业务类。生产环境请用官方 Arthas 和既有变更流程，这里要的是联调时能随手造场景。
+
 > English: [README.md](README.md) · 文档站：<https://ly1806620741.github.io/arthas-plugin/zh.html> · 可跑示例：[`demo/springboot-demo`](demo/springboot-demo)（MVC）、[`demo/webflux-demo`](demo/webflux-demo)（WebFlux）
 
 ## 为什么做这些增强
@@ -23,8 +26,9 @@
 **一、JaCoCo 的变量把关键输出挤没了。** 环境里挂着 JaCoCo agent 采覆盖率，它给每个插桩类加一个
 `private static transient boolean[] $jacocoData`。Arthas 打印对象时连静态字段一起列，于是每条
 `watch` / `tt` 输出后面都拖着几行 `@boolean[][]`，真正想看的那几个业务字段得往下翻。
-这是 Arthas 自己的渲染逻辑，改它就得 fork；所以补丁在 `GlobalOptions` 上加了一个 `volatile` 开关
-`ignore-jacoco-field`（默认 true），渲染对象视图时跳过 `$jacoco*` 字段。只影响显示，不影响覆盖率采集。
+这是 Arthas 自己的渲染逻辑，而官方出于设计理念（对象视图就是如实把字段列出来）并不打算对 agent 注入的字段做特判；
+改它就得 fork，于是在本项目里打了补丁：`GlobalOptions` 上加一个 `volatile` 开关 `ignore-jacoco-field`（默认 true），
+渲染对象视图时跳过 `$jacoco*` 字段。只影响显示，不影响覆盖率采集。
 
 **二、要做故障注入，但环境里搭不了 ChaosBlade / JVM-Sandbox。** 联调经常需要"让这个下游返回超时、返回 500，
 或者直接抛异常"，以及下游还没 ready 时先把上层分支跑通。正规做法是装 ChaosBlade 或 JVM-Sandbox，但客户现场、
@@ -35,9 +39,11 @@
 顺带一个环境约束：这类机器通常 telnet 不通，只能访问应用自己的端口，所以 `mock --serve` 把控制台挂到应用端口上，
 脚本用普通 HTTP 下发命令（MVC / WebFlux 都支持，可选 AES）。
 
-**为什么做成插件而不是改 Arthas。** 改动以补丁形式落在 `arthas-core.jar` 上，合并时校验版本必须是 4.1.7，
-原文件备份成 `.bak`，回退就是删文件。业务类只多出对 bootstrap 里两个零依赖类（`MockBridge` / `MockResult`）的调用，
-OGNL 求值和规则表都留在 Arthas 自己的加载器里：
+**为什么是"注入型增强"，而不是插件。** Arthas 新架构里没有给第三方挂命令的插件机制，`mock` 这种新命令没法以插件形式注册；
+所以做法只能是"补丁 + 合并 jar"：构建期把补丁打进 `arthas-core.jar`，运行时就是你自己那份增强版 Arthas。
+代价是绑死 4.1.7 的具体实现，也正因为如此，**这份东西的定位是联调 / 测试环境，不建议上生产**。
+合并时校验版本必须是 4.1.7，原文件备份成 `.bak`，回退就是删文件。业务类只多出对 bootstrap 里两个零依赖类
+（`MockBridge` / `MockResult`）的调用，OGNL 求值和规则表都留在 Arthas 自己的加载器里：
 
 ```text
 应用类 ──直接调用──▶ MockBridge (bootstrap) ──反射──▶ OgnlMockAdvice (Arthas 加载器)

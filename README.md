@@ -15,6 +15,10 @@ The deliverable is a single jar, `arthas-plugin-0.1.8.jar`. It does not replace 
 the command into your existing `arthas-core.jar`** (the original is backed up as `arthas-core.jar.bak`; delete the
 backup to roll back).
 
+> **Scope: integration / test environments. Not recommended for production.** This is an injection-style enhancement —
+> it modifies your own `arthas-core.jar` and weaves into business classes. On production, use the official Arthas and
+> your existing change process; what this buys you is the ability to fabricate scenarios while debugging.
+
 > 中文: [README.zh-CN.md](README.zh-CN.md) · Docs site: <https://ly1806620741.github.io/arthas-plugin/> · Runnable demos: [`demo/springboot-demo`](demo/springboot-demo) (MVC), [`demo/webflux-demo`](demo/webflux-demo) (WebFlux)
 
 ## Why this enhancement exists
@@ -24,9 +28,10 @@ Two problems kept showing up while debugging against a shared environment.
 **1. JaCoCo fields drowned the useful output.** The environment runs a JaCoCo agent for coverage, and it adds a
 `private static transient boolean[] $jacocoData` field to every instrumented class. Arthas prints static fields too,
 so every `watch` / `tt` output ended with a few lines of `@boolean[][]` and the business fields I actually wanted were
-pushed below them. That rendering is Arthas' own logic, so fixing it means forking — instead the patch adds a
-`volatile` switch on `GlobalOptions`, `ignore-jacoco-field` (default `true`), that skips `$jacoco*` fields while
-rendering object views. Display only; coverage collection is untouched.
+pushed below them. That rendering is Arthas' own logic, and upstream deliberately keeps it that way — the object view is supposed to list
+fields as they are, so agent-injected fields get no special case. Changing it means forking, which is why this project
+carries a patch: a `volatile` switch on `GlobalOptions`, `ignore-jacoco-field` (default `true`), that skips `$jacoco*`
+fields while rendering object views. Display only; coverage collection is untouched.
 
 **2. I needed fault injection, but had nowhere to put ChaosBlade / JVM-Sandbox.** Integration testing keeps asking for
 "make this downstream time out, return 500, or just throw", and for a way to exercise the upper layers while the
@@ -39,10 +44,13 @@ different arguments at runtime — no restart, no code change, no redeploy.
 One more constraint from the same environments: telnet is usually blocked and only the app's own port is reachable, so
 `mock --serve` mounts the console there and scripts drive it over plain HTTP (MVC and WebFlux, optionally AES).
 
-**Why a plugin instead of patching Arthas.** Every change is a patch applied to `arthas-core.jar` at merge time; the
-merge verifies the target is exactly 4.1.7, backs the original up to `.bak`, and rolling back is deleting a file.
-Business classes only gain calls to two dependency-free classes in `bootstrap` (`MockBridge` / `MockResult`), while
-OGNL evaluation and the rule table stay in Arthas' own loader:
+**Why an injection-style enhancement rather than a plugin.** The new Arthas architecture has no plugin mechanism for
+third-party commands, so a new command like `mock` cannot be registered as a plugin. The only route is "patch + merge
+the jar": patches are applied to `arthas-core.jar` at build time, and at runtime you simply run your own enhanced
+Arthas. That ties it to one concrete 4.1.7 implementation — which is exactly why this is meant for integration and test
+environments and **not for production**. The merge verifies the target is exactly 4.1.7, backs the original up to
+`.bak`, and rolling back is deleting a file. Business classes only gain calls to two dependency-free classes in
+`bootstrap` (`MockBridge` / `MockResult`), while OGNL evaluation and the rule table stay in Arthas' own loader:
 
 ```text
 business class ──direct call──▶ MockBridge (bootstrap) ──reflection──▶ OgnlMockAdvice (Arthas loader)

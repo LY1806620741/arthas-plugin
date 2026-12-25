@@ -70,6 +70,11 @@
       <code>mock</code>（改返回值 / 抛异常 / 改入参，支持按 traceId 分流，表达式里用 <code>#traceId</code>，按条开启）、
       <code>mock --serve</code>（把 Arthas 控制台从应用自己的端口代理出来，也能干净撤销）。
     </p>
+    <p class="tag" style="opacity:.85">
+      <strong>适用范围：联调 / 测试环境，不建议上生产。</strong>
+      它是注入型增强——改的是你自己的 <code>arthas-core.jar</code> 并织入业务类；Arthas 新架构没有第三方插件机制，
+      所以只能以补丁 + 合并 jar 的形式带进去。
+    </p>
     <div class="badges">
       <a href="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml"><img alt="build" src="https://github.com/LY1806620741/arthas-plugin/actions/workflows/build-arthas-plugin.yml/badge.svg"></a>
       <img alt="tests" src="https://img.shields.io/badge/tests-75%20%E5%8D%95%E6%B5%8B%20%2B%2019%20%E9%9B%86%E6%88%90-brightgreen.svg">
